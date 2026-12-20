@@ -1,0 +1,41 @@
+include_guard(DIRECTORY)
+
+# Shader compilation runs on the host, including during cross-compilation.
+if(ANDROID)
+    set(android_api "${CMAKE_SYSTEM_VERSION}")
+    if(DEFINED ANDROID_PLATFORM_LEVEL)
+        set(android_api "${ANDROID_PLATFORM_LEVEL}")
+    endif()
+    if(android_api LESS 24)
+        message(FATAL_ERROR "Vulkan inference requires ANDROID_PLATFORM=android-24 or newer")
+    endif()
+    file(GLOB ndk_shader_tools LIST_DIRECTORIES true "${CMAKE_ANDROID_NDK}/shader-tools/*")
+endif()
+find_program(GLSLC glslc HINTS ${ndk_shader_tools} "$ENV{VULKAN_SDK}/bin" "$ENV{VULKAN_SDK}/Bin"
+    NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+
+if(TARGET Vulkan::Vulkan)
+    return()
+endif()
+if(IOS OR ANDROID)
+    # The NDK exposes the C API. Vulkan-Hpp also needs its matching, portable C headers.
+    find_path(LGVK_VULKAN_INCLUDE_DIR vulkan/vulkan.hpp
+        HINTS "$ENV{VULKAN_SDK}/include" "${CMAKE_SYSROOT}/usr/include"
+        NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    add_library(Vulkan::Vulkan INTERFACE IMPORTED)
+    target_include_directories(Vulkan::Vulkan INTERFACE "${LGVK_VULKAN_INCLUDE_DIR}")
+    if(IOS)
+        if(CMAKE_VERSION VERSION_LESS 3.28)
+            message(FATAL_ERROR "Linking MoltenVK.xcframework requires CMake 3.28 or newer")
+        endif()
+        if(NOT EXISTS "${LGVK_MOLTENVK_XCFRAMEWORK}/Info.plist")
+            message(FATAL_ERROR "Set LGVK_MOLTENVK_XCFRAMEWORK to the dynamic MoltenVK.xcframework")
+        endif()
+        target_link_libraries(Vulkan::Vulkan INTERFACE "${LGVK_MOLTENVK_XCFRAMEWORK}")
+    else()
+        find_library(LGVK_ANDROID_VULKAN vulkan REQUIRED)
+        target_link_libraries(Vulkan::Vulkan INTERFACE "${LGVK_ANDROID_VULKAN}")
+    endif()
+else()
+    find_package(Vulkan REQUIRED)
+endif()

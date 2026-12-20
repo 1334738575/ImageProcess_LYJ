@@ -1,0 +1,48 @@
+#version 450
+#include "common.glsl"
+#include "reduce.glsl"
+layout(local_size_x = 64) in;
+
+// Pass 0 computes the first image's normalization. Pass 1 normalizes the
+// second image and selects its best matches. Pass 2 selects the first image's.
+void main() {
+    uint row = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+    uint base = p.scratch + row * p.pitch;
+    uint id = p.query + row;
+    float normalizer;
+    if (p.mode != 2) {
+        float m = -1e30;
+        for (uint i = lane; i < p.pitch; i += 64)
+            m = max(m, max4(scores[base + i]));
+        m = reduce64(m, true);
+        float total = 0.0;
+        for (uint i = lane; i < p.pitch; i += 64)
+            total += sum4(exp(scores[base + i] - m));
+        normalizer = data[p.meta + id].z - m - log(reduce64(total, false));
+        if (p.mode == 0) {
+            if (lane == 0) data[p.result + id] = vec4(normalizer, 0, 0, 0);
+            return;
+        }
+    } else {
+        normalizer = data[p.result + id].x;
+    }
+
+    float best = -1e30;
+    uint index = p.keys;
+    for (uint i = lane; i < p.pitch; i += 64) {
+        vec4 sim = scores[base + i];
+        for (uint j = 0; j < 4; ++j) {
+            uint k = 4 * i + j;
+            if (k >= p.keys) break;
+            float score = 2.0 * sim[j] + data[p.result + p.key + k].x;
+            if (score > best) {
+                best = score;
+                index = k;
+            }
+        }
+    }
+    float maxScore = reduce64(best, true);
+    float first = -reduce64(best == maxScore ? -float(index) : -float(p.keys), true);
+    if (lane == 0)
+        data[p.result + id] = vec4(normalizer, first, exp(maxScore + normalizer), 0);
+}

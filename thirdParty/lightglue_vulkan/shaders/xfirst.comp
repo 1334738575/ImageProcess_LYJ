@@ -1,0 +1,32 @@
+#version 450
+#include "xfeat.glsl"
+layout(local_size_x = 16, local_size_y = 4) in;
+
+// The input is a single normalized plane. Reuse each row for four outputs.
+void main() {
+    uint x = gl_GlobalInvocationID.x * 4, y = gl_GlobalInvocationID.y;
+    if (x >= p.width || y >= p.height) return;
+    uint col = (x + p.originX) / 4;
+    uint pitch = p.fullWidth / 4;
+    vec4 a = weights[p.weight + 9], b = a, c = a, d = a;
+    for (uint j = 0; j < 3; ++j) {
+        uint sy = p.originY + y + j - 1;
+        if (sy >= p.fullHeight) continue;
+        uint base = sy * pitch + col;
+        vec4 v = data[base];
+        float left = col == 0 ? 0 : data[base - 1].w;
+        float right = col + 1 == pitch ? 0 : data[base + 1].x;
+        vec4 w0 = weights[p.weight + j * 3];
+        vec4 w1 = weights[p.weight + j * 3 + 1];
+        vec4 w2 = weights[p.weight + j * 3 + 2];
+        a = fma(v.yyyy, w2, fma(v.xxxx, w1, fma(vec4(left), w0, a)));
+        b = fma(v.zzzz, w2, fma(v.yyyy, w1, fma(v.xxxx, w0, b)));
+        c = fma(v.wwww, w2, fma(v.zzzz, w1, fma(v.yyyy, w0, c)));
+        d = fma(vec4(right), w2, fma(v.wwww, w1, fma(v.zzzz, w0, d)));
+    }
+    uint dst = y * p.width + x;
+    temp[dst] = max(a, 0.0);
+    temp[dst+1] = max(b, 0.0);
+    temp[dst+2] = max(c, 0.0);
+    temp[dst+3] = max(d, 0.0);
+}

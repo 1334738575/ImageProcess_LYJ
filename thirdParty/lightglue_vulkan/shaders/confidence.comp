@@ -1,0 +1,15 @@
+#version 450
+#include "common.glsl"
+#include "reduce.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint row = gl_WorkGroupID.x, i = gl_LocalInvocationID.x;
+    vec4 x = data[p.src + 64 * row + i];
+    float match = reduce64(dot(x, weights[p.weight + i]), false) + weights[p.weight + 64].x;
+    float token = reduce64(dot(x, weights[p.token + i]), false) + weights[p.token + 64].x;
+    if (i == 0) {
+        float certainty = min(match, 0.0) - log(1.0 + exp(-abs(match)));
+        data[p.meta + row] = vec4(1.0 / (1.0 + exp(-vec2(token, match))), certainty, 0);
+    }
+}

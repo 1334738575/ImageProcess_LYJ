@@ -1,0 +1,25 @@
+#version 450
+#include "xfeat.glsl"
+layout(local_size_x = 16, local_size_y = 4) in;
+
+// Bilinear upsampling with half-pixel centers and clamped borders.
+vec4 upsample(uint offset, uint scale, uvec2 cell, uint channel) {
+    uvec2 size = uvec2(p.width, p.height) / scale;
+    vec2 pos = (vec2(cell) + 0.5) / float(scale) - 0.5;
+    pos = clamp(pos, vec2(0), vec2(size) - 1.0);
+    uvec2 lo = uvec2(pos), hi = min(lo + 1, size - 1);
+    vec2 t = fract(pos);
+    uint row0 = offset + lo.y * size.x * 16 + channel;
+    uint row1 = offset + hi.y * size.x * 16 + channel;
+    return mix(mix(data[row0 + lo.x*16], data[row0 + hi.x*16], t.x),
+               mix(data[row1 + lo.x*16], data[row1 + hi.x*16], t.x), t.y);
+}
+
+void main() {
+    uint channel = gl_LocalInvocationID.x;
+    uvec2 cell = gl_GlobalInvocationID.yz;
+    if (cell.x >= p.width) return;
+    uint index = (cell.y * p.width + cell.x) * 16 + channel;
+    data[p.dst + index] = temp[index] + upsample(p.src, 2, cell, channel)
+                                     + upsample(p.aux, 4, cell, channel);
+}

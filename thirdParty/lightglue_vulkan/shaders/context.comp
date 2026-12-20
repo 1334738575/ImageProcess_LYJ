@@ -1,0 +1,37 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 16, local_size_y = 4) in;
+
+void main() {
+    uint head = gl_WorkGroupID.z;
+    uint row = gl_GlobalInvocationID.y * 4;
+    if (row >= p.rows) return;
+    uint col = head * 16 + gl_LocalInvocationID.x;
+    uint base = p.scratch + (head * p.rows + row) * p.pitch;
+    uint v = p.weight + p.key * p.stride + col;
+    vec4 a = vec4(0), b = vec4(0), c = vec4(0), d = vec4(0);
+    for (uint i = 0; i < p.pitch; ++i) {
+        vec4 v0 = data[v], v1 = data[v + p.stride];
+        vec4 v2 = data[v + 2 * p.stride], v3 = data[v + 3 * p.stride];
+        // Values beyond the last key can belong to unused (NaN) storage.
+        if (4 * i + 3 >= p.keys) {
+            v3 = vec4(0);
+            if (4 * i + 2 >= p.keys) v2 = vec4(0);
+            if (4 * i + 1 >= p.keys) v1 = vec4(0);
+        }
+        v += 4 * p.stride;
+        vec4 x = scores[base + i];
+        vec4 y = scores[base + p.pitch + i];
+        vec4 z = scores[base + 2 * p.pitch + i];
+        vec4 t = scores[base + 3 * p.pitch + i];
+        a += x.x * v0 + x.y * v1 + x.z * v2 + x.w * v3;
+        b += y.x * v0 + y.y * v1 + y.z * v2 + y.w * v3;
+        c += z.x * v0 + z.y * v1 + z.z * v2 + z.w * v3;
+        d += t.x * v0 + t.y * v1 + t.z * v2 + t.w * v3;
+    }
+    uint outBase = p.dst + (p.query + row) * 64 + col;
+    data[outBase] = a;
+    if (row + 1 < p.rows) data[outBase + 64] = b;
+    if (row + 2 < p.rows) data[outBase + 128] = c;
+    if (row + 3 < p.rows) data[outBase + 192] = d;
+}

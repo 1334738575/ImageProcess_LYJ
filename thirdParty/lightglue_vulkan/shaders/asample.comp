@@ -1,0 +1,40 @@
+#version 450
+#include "aliked.glsl"
+layout(local_size_x = 32) in;
+shared float lengths[32];
+
+void main() {
+    uint point = gl_WorkGroupID.y, k = gl_WorkGroupID.x, c = gl_LocalInvocationIndex;
+    vec2 position = tmp[point].xy;
+    ivec2 origin;
+    vec2 f = vec2(0);
+    bool patchMode = p.mode == 0;
+    if (patchMode) {
+        ivec2 corner = clamp(ivec2(position) - 1, ivec2(0), ivec2(p.imageWidth, p.imageHeight) - 4);
+        origin = corner + ivec2(k % 3, k / 3);
+    } else {
+        uint offset = p.offsets + point * 8 + k / 4;
+        vec2 delta = vec2(tmp[offset][k % 4], tmp[offset + 4][k % 4]);
+        float limit = float(max(p.imageWidth, p.imageHeight)) * 0.25;
+        position += clamp(delta, -limit, limit);
+        origin = ivec2(floor(position));
+        f = fract(position);
+    }
+    vec4 result = vec4(0);
+    for (uint corner = 0; corner < (patchMode ? 1u : 4u); ++corner) {
+        ivec2 q = origin + ivec2(corner % 2, corner / 2);
+        bool valid = uint(q.x) < p.imageWidth && uint(q.y) < p.imageHeight;
+        vec4 v = vec4(0);
+        if (valid && c < p.inputs) v = feature(uvec2(q) + uvec2(p.padX, p.padY), c);
+        lengths[c] = dot(v, v);
+        barrier();
+        for (uint step = 16; step > 0; step >>= 1) {
+            if (c < step) lengths[c] += lengths[c + step];
+            barrier();
+        }
+        float weight = (corner % 2 == 0 ? 1.0 - f.x : f.x) * (corner < 2 ? 1.0 - f.y : f.y);
+        result += v * (weight * inversesqrt(max(lengths[0], 1e-24)));
+        barrier();
+    }
+    if (c < p.inputs) tmp[p.dst + (point * gl_NumWorkGroups.x + k) * p.inputs + c] = result;
+}

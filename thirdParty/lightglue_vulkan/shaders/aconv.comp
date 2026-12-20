@@ -1,0 +1,43 @@
+#version 450
+#include "aliked.glsl"
+layout(local_size_x = 64) in;
+
+vec4 loadPixel(ivec2 xy, uint channel) {
+    if (uint(xy.x) >= p.width || uint(xy.y) >= p.height) return vec4(0);
+    uint i = p.src + (uint(xy.y) * p.width + uint(xy.x)) * p.inputs + channel;
+    return (p.mode & 1) != 0 ? pyramid[i] : tmp[i];
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x / p.outputs, y = gl_GlobalInvocationID.y;
+    if (x >= p.width) return;
+    uint outputGroup = gl_GlobalInvocationID.x % p.outputs;
+    uint pixel = y * p.width + x, outIndex = pixel * p.outputs + outputGroup;
+    uint w = p.weight + outputGroup;
+    vec4 sum = weights[w + p.kernel * p.kernel * p.inputs * 4 * p.outputs];
+    for (uint k = 0; k < p.kernel * p.kernel; ++k) {
+        ivec2 q = ivec2(x, y) + ivec2(k % p.kernel, k / p.kernel) - int(p.kernel / 2);
+        vec2 f = vec2(0);
+        if (p.offsets != 0) {
+            vec4 offsets = tmp[p.offsets + pixel * 5 + k / 2];
+            float limit = float(max(p.width, p.height)) * 0.25;
+            vec2 delta = clamp((k & 1) == 0 ? offsets.yx : offsets.wz, -limit, limit);
+            q += ivec2(floor(delta));
+            f = fract(delta);
+        }
+        for (uint c = 0; c < p.inputs; ++c) {
+            vec4 v = loadPixel(q, c);
+            if (p.offsets != 0) {
+                vec4 top = mix(v, loadPixel(q + ivec2(1, 0), c), f.x);
+                vec4 bottom = mix(loadPixel(q + ivec2(0, 1), c), loadPixel(q + ivec2(1, 1), c), f.x);
+                v = mix(top, bottom, f.y);
+            }
+            sum = multiplyAdd(sum, v, w, p.outputs);
+            w += 4 * p.outputs;
+        }
+    }
+    if (p.residual != 0) sum += tmp[p.residual + outIndex];
+    if ((p.mode & 2) != 0) sum = selu(sum);
+    if ((p.mode & 4) != 0) pyramid[p.dst + outIndex] = sum;
+    else tmp[p.dst + outIndex] = sum;
+}

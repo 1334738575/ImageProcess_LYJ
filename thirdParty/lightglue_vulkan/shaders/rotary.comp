@@ -1,0 +1,15 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    uint i = gl_LocalInvocationID.x;
+    vec4 enc = data[p.aux + 16 * row + i % 16];
+    vec4 c = enc.xxyy;
+    vec4 s = enc.zzww * vec4(-1, 1, -1, 1);
+    uint base = p.src + 192 * row + i;
+    vec4 q = data[base], k = data[base + 64];
+    data[base] = q * c + q.yxwz * s;
+    data[base + 64] = k * c + k.yxwz * s;
+}

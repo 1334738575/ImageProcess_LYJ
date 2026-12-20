@@ -1,0 +1,25 @@
+#version 450
+#include "superpoint.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// One invocation per 8x8 cell, including the 65th (dustbin) logit in softmax.
+void main() {
+    uint x = p.left + gl_GlobalInvocationID.x;
+    uint y = p.top + gl_GlobalInvocationID.y;
+    if (x >= p.right || y >= p.bottom) return;
+    uint cell = (y - p.originY) * p.width + x - p.originX;
+    uint base = p.src + 17 * cell;
+    float dustbin = data[base + 16].x;
+    float peak = dustbin;
+    for (uint i = 0; i < 16; ++i) {
+        vec4 s = data[base + i];
+        peak = max(peak, max(max(s.x, s.y), max(s.z, s.w)));
+    }
+    float total = exp(dustbin - peak);
+    for (uint i = 0; i < 16; ++i)
+        total += dot(exp(data[base + i] - peak), vec4(1));
+    for (uint i = 0; i < 16; ++i) {
+        uint target = (8 * y + i / 2) * (2 * p.fullWidth) + 2 * x + i % 2;
+        data[p.dst + target] = exp(data[base + i] - peak) / total;
+    }
+}

@@ -1,0 +1,9 @@
+cmake_minimum_required(VERSION 3.20)
+project(@package@Example LANGUAGES CXX)
+
+# The example lives under <prefix>/share/@package@/example.
+find_package(@package@ 1 CONFIG REQUIRED HINTS "${CMAKE_CURRENT_LIST_DIR}/../../..")
+add_executable(example @model@.cpp)
+target_compile_features(example PRIVATE cxx_std_17)
+target_link_libraries(example PRIVATE @package@::@package@)
+@package@_deploy(example)

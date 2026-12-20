@@ -1,0 +1,14 @@
+#version 450
+#include "superpoint.glsl"
+#include "reduce.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint x = p.left + gl_WorkGroupID.x;
+    uint y = p.top + gl_WorkGroupID.y;
+    uint lane = gl_LocalInvocationID.x;
+    uint cell = (y - p.originY) * p.width + x - p.originX;
+    vec4 value = data[p.src + cell * 64 + lane];
+    float length2 = reduce64(dot(value, value), false);
+    data[p.dst + (y * p.fullWidth + x) * 64 + lane] = value * inversesqrt(max(length2, 1e-24));
+}

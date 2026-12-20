@@ -1,0 +1,22 @@
+#version 450
+#include "common.glsl"
+#include "reduce.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint start = gl_LocalInvocationID.x;
+    uint base = p.scratch + gl_WorkGroupID.x * p.pitch;
+    float m = -1e30;
+    for (uint i = start; i < p.pitch; i += 64)
+        m = max(m, max4(scores[base + i]));
+    m = reduce64(m, true);
+    float total = 0.0;
+    for (uint i = start; i < p.pitch; i += 64) {
+        vec4 e = exp(scores[base + i] - m);
+        scores[base + i] = e;
+        total += sum4(e);
+    }
+    float inv = 1.0 / reduce64(total, false);
+    for (uint i = start; i < p.pitch; i += 64)
+        scores[base + i] *= inv;
+}

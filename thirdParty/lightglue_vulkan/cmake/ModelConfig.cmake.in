@@ -1,0 +1,28 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/@package@Targets.cmake")
+if("@LGVK_BUILD_TREE@" STREQUAL "ON")
+    set(@package@_MODEL_DIR "$<TARGET_FILE_DIR:@package@::@package@>/@resource_folder@")
+else()
+    set_and_check(@package@_MODEL_DIR "@PACKAGE_resource_dir@")
+endif()
+check_required_components(@package@)
+
+# Call from the CMake directory that created the consumer target.
+function(@package@_deploy target)
+    set(library @package@::@package@)
+    if(ANDROID OR IOS)
+        # The host application packages native libraries and resources on mobile.
+        return()
+    elseif(APPLE)
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "@loader_path")
+    elseif(UNIX)
+        set_property(TARGET ${target} APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "$<TARGET_FILE:${library}>" "$<TARGET_FILE_DIR:${target}>"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+                "$<TARGET_FILE_DIR:${library}>/@resource_folder@" "$<TARGET_FILE_DIR:${target}>/@resource_folder@"
+        VERBATIM)
+endfunction()

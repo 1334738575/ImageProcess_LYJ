@@ -1,0 +1,45 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Tile Q * K^T. The same shader handles four 64-channel heads and the
+// 256-channel assignment. Only the current query stripe lives in scores.
+void main() {
+    uint row = gl_GlobalInvocationID.y * 4;
+    uint col = gl_GlobalInvocationID.x;
+    if (row >= p.rows || col >= p.pitch) return;
+    uint head = gl_WorkGroupID.z;
+    uint q = p.src + (p.query + row) * p.stride + head * p.cols;
+    uint k = p.aux + (p.key + 4 * col) * p.stride + head * p.cols;
+    vec4 a = vec4(0), b = vec4(0), c = vec4(0), d = vec4(0);
+    for (uint i = 0; i < p.cols; ++i) {
+        vec4 k0 = data[k + i], k1 = data[k + p.stride + i];
+        vec4 k2 = data[k + 2 * p.stride + i], k3 = data[k + 3 * p.stride + i];
+        vec4 x = data[q + i], y = data[q + p.stride + i];
+        vec4 z = data[q + 2 * p.stride + i], t = data[q + 3 * p.stride + i];
+        a += vec4(dot(x,k0), dot(x,k1), dot(x,k2), dot(x,k3));
+        b += vec4(dot(y,k0), dot(y,k1), dot(y,k2), dot(y,k3));
+        c += vec4(dot(z,k0), dot(z,k1), dot(z,k2), dot(z,k3));
+        d += vec4(dot(t,k0), dot(t,k1), dot(t,k2), dot(t,k3));
+    }
+    uint base = p.scratch + (head * p.rows + row) * p.pitch + col;
+    float scale = p.cols == 16 ? 0.125 : 0.0625;
+    bvec4 mask = greaterThanEqual(4 * col + uvec4(0,1,2,3), uvec4(p.keys));
+    scores[base] = mix(a * scale, vec4(-1e30), mask);
+    if (row + 1 < p.rows) scores[base + p.pitch] = mix(b * scale, vec4(-1e30), mask);
+    if (row + 2 < p.rows) scores[base + 2 * p.pitch] = mix(c * scale, vec4(-1e30), mask);
+    if (row + 3 < p.rows) scores[base + 3 * p.pitch] = mix(d * scale, vec4(-1e30), mask);
+
+    // Cross-attention has shared Q/K projections. When both directions fit,
+    // emit the transpose from registers before either softmax consumes it.
+    if (p.mode == 1) {
+        uint reversePitch = (p.rows + 3) / 4;
+        uint reverse = p.result + (head * p.keys + 4 * col) * reversePitch + row / 4;
+        mat4 tile = transpose(mat4(a, b, c, d));
+        bvec4 tail = greaterThanEqual(row + uvec4(0,1,2,3), uvec4(p.rows));
+        for (uint i = 0; i < 4; ++i) {
+            if (4 * col + i < p.keys)
+                scores[reverse + i * reversePitch] = mix(tile[i] * scale, vec4(-1e30), tail);
+        }
+    }
+}

@@ -1,0 +1,16 @@
+#version 450
+#include "aliked.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uvec2 xy = gl_GlobalInvocationID.xy;
+    if (xy.x >= p.width) return;
+    uint dst = 2 * (xy.y * p.width + xy.x);
+    vec4 a = vec4(0), b = vec4(0);
+    for (uint c = 0; c < p.inputs; ++c) {
+        vec4 v = feature(xy, c);
+        a = multiplyAdd(a, v, p.weight + c * 8, 2);
+        b = multiplyAdd(b, v, p.weight + c * 8 + 1, 2);
+    }
+    tmp[dst] = selu(a);
+    tmp[dst + 1] = selu(b);
+}

@@ -1,0 +1,18 @@
+#version 450
+#include "xfeat.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= p.width + p.height) return;
+    bool reverse = id >= p.height;
+    uint start = reverse ? p.aux + id - p.height : id;
+    uint stride = reverse ? p.width : p.height;
+    uint blocks = ((reverse ? p.height : p.width) + 31) / 32;
+    vec4 best = temp[start];
+    for (uint block = 1; block < blocks; ++block) {
+        vec4 candidate = temp[start + block * stride];
+        if (candidate.x > best.x) best = candidate;
+    }
+    data[id] = best;
+}

@@ -1,0 +1,22 @@
+#version 450
+#include "superpoint.glsl"
+layout(local_size_x = 16, local_size_y = 4) in;
+
+void main() {
+    uint x = 4 * gl_WorkGroupID.x + gl_LocalInvocationID.y;
+    uint y = gl_WorkGroupID.y;
+    if (x >= p.width) return;
+    uint channel = gl_LocalInvocationID.x;
+    vec4 sum = weights[9 * 16 + channel];
+    for (uint j = 0; j < 3; ++j) {
+        uint sy = y + j - 1;
+        if (sy >= p.height) continue;
+        for (uint i = 0; i < 3; ++i) {
+            uint sx = x + i - 1;
+            if (sx >= p.width) continue;
+            uint id = (sy + p.originY) * p.fullWidth + sx + p.originX;
+            sum += data[id / 4][id % 4] * weights[(3 * j + i) * 16 + channel];
+        }
+    }
+    temp[(y * p.width + x) * 16 + channel] = max(sum, 0.0);
+}

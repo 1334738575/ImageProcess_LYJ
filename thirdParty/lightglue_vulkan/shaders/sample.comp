@@ -1,0 +1,22 @@
+#version 450
+#include "superpoint.glsl"
+#include "reduce.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint point = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+    vec2 size = vec2(p.width, p.height);
+    vec2 grid = (data[point].xy - 3.5) / (size * 8.0 - 4.5);
+    vec2 pos = clamp(grid * (size - 1.0), vec2(0), size - 1.0);
+    uvec2 lo = uvec2(pos);
+    uvec2 hi = min(lo + 1, uvec2(p.width, p.height) - 1);
+    vec2 f = fract(pos);
+    uint a = p.src + lo.y * p.width * 64 + lane;
+    uint b = p.src + hi.y * p.width * 64 + lane;
+    vec4 top = mix(data[a + lo.x * 64], data[a + hi.x * 64], f.x);
+    vec4 bottom = mix(data[b + lo.x * 64], data[b + hi.x * 64], f.x);
+    vec4 value = mix(top, bottom, f.y);
+    float length2 = reduce64(dot(value, value), false);
+    data[p.dst + point * 64 + lane] = value * inversesqrt(max(length2, 1e-24));
+}

@@ -1,0 +1,19 @@
+#version 450
+#include "aliked.glsl"
+layout(local_size_x = 64) in;
+
+// The offset MLP, sampled-feature projection and final position-dependent
+// aggregation are matrix products over contiguous groups of four channels.
+void main() {
+    uint row = gl_GlobalInvocationID.y, c = gl_GlobalInvocationID.x;
+    if (c >= p.outputs) return;
+    uint w = p.weight + c;
+    vec4 sum = vec4(0);
+    if (p.mode != 0) sum = weights[w + 4 * p.inputs * p.outputs];
+    for (uint i = 0; i < p.inputs; ++i) {
+        vec4 v = tmp[p.src + row * p.inputs + i];
+        sum = multiplyAdd(sum, v, w, p.outputs);
+        w += 4 * p.outputs;
+    }
+    tmp[p.dst + row * p.outputs + c] = p.mode == 2 ? selu(sum) : sum;
+}

@@ -1,0 +1,52 @@
+#version 450
+#define XFEAT_CANDIDATES
+#include "xfeat.glsl"
+layout(local_size_x = 16, local_size_y = 8) in;
+
+float heat(uint x, uint y) {
+    return uintBitsToFloat(words[y*p.width + x]);
+}
+
+float reliability(ivec2 pos) {
+    if (any(greaterThanEqual(uvec2(pos), uvec2(p.width, p.height) / 8))) return 0.0;
+    uint cell = uint(pos.y) * (p.width / 8) + uint(pos.x);
+    return uintBitsToFloat(words[4 * (p.aux + cell)]);
+}
+
+float evaluate(uint x, uint y) {
+    float score = heat(x, y);
+    // The nearest grid coordinate is x + x/(W-1) - 0.5. It rounds to x
+    // except at the last pixel, where ties-to-even selects W (zero padding).
+    // Test the endpoint in integer space to avoid reciprocal rounding there.
+    if (score <= p.threshold || (x == 0 && y == 0) ||
+        x + 1 == p.width || y + 1 == p.height) return 0.0;
+    for (uint j = max(y, 2u) - 2; j <= min(p.height - 1, y + 2); ++j)
+        for (uint i = max(x, 2u) - 2; i <= min(p.width - 1, x + 2); ++i)
+            if (heat(i, j) > score) return 0.0;
+
+    uvec2 pixel = uvec2(x, y);
+    vec2 size = vec2(p.width, p.height);
+    vec2 pos = sampleLocation(pixel, size / 8.0);
+    ivec2 lo = ivec2(floor(pos));
+    vec2 t = fract(pos);
+    float top = mix(reliability(lo), reliability(lo + ivec2(1,0)), t.x);
+    float bottom = mix(reliability(lo + ivec2(0,1)), reliability(lo + ivec2(1)), t.x);
+    return score * mix(top, bottom, t.y);
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= p.width || y >= p.height) return;
+    float score = evaluate(x, y);
+    uint pixel = y * p.width + x;
+    uint base = p.dst * 4;
+    if (p.outputs == 0) {
+        words[base + pixel] = floatBitsToUint(score);
+    } else if (score > 0.0) {
+        uint index = atomicAdd(words[base], 1);
+        if (index < p.outputs) {
+            words[base + 4 + index * 2] = pixel;
+            words[base + 5 + index * 2] = floatBitsToUint(score);
+        }
+    }
+}

@@ -1,0 +1,23 @@
+# @package@ @PROJECT_VERSION@
+
+在 C++ 工程中将安装前缀加入 `CMAKE_PREFIX_PATH`。应用目标建好后加入以下三行。
+
+```cmake
+find_package(@package@ 1 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE @package@::@package@)
+@package@_deploy(my_app)
+```
+
+在 C++ 中包含 `<lgvk/@model@.h>`。桌面部署函数在应用链接后将动态库和同名资源目录复制到目标旁。创建上下文时，目录传 `nullptr` 使用库旁的资源，也可传入显式 UTF-8 路径。CMake 变量 `@package@_MODEL_DIR` 指向安装目录中的资源。每个线程各自创建上下文，跨帧复用。运行需要 Vulkan 驱动和对应的 C++ 运行库。
+
+Android 应用需要打包目标 ABI 对应的动态库和 C++ 运行库，并将 `assets/@package@` 中的权重和着色器解包到可读的目录。创建上下文时传入这个目录。iOS 应用需要嵌入并签名模型和 MoltenVK 的 Framework，传入 `nullptr` 即可加载模型 Framework 的 `Models` 目录。
+
+以 Windows x64 为例，在包根目录运行以下命令即可构建内存输入示例。
+
+```powershell
+cmake -S share/@package@/example -B build-example -A x64
+cmake --build build-example --config Release
+.\build-example\Release\example.exe
+```
+
+模型权重经过离线转换，适用于随包提供的 Vulkan 计算着色器。原模型许可见 [LICENSE.txt](LICENSE.txt)。

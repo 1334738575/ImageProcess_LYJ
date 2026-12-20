@@ -1,0 +1,83 @@
+#version 450
+#include "xfeat.glsl"
+layout(local_size_x = 64) in;
+
+vec4 loadPixel(uint offset) {
+    return (p.mode & 1) != 0 ? temp[offset] : data[offset];
+}
+
+void storePixel(uint x, uint y, uint channel, vec4 value) {
+    if ((p.mode & 2) == 0) value = max(value, 0.0);
+    uint pitch = p.width / p.stride;
+    if ((p.mode & 4) != 0) {
+        // For the last convolution of block1, discard the overlapping halo
+        // and add the 4x4 average-pool skip projection after ReLU.
+        uint gx = p.originX / 4 + x, gy = p.originY / 4 + y;
+        if ((x < 2 && p.originX != 0) || (y < 2 && p.originY != 0) ||
+            (x + 2 >= pitch && p.originX + 4 * pitch < p.fullWidth) ||
+            (y + 2 >= p.height / 2 && p.originY + 2 * p.height < p.fullHeight)) return;
+        x = gx;
+        y = gy;
+        pitch = p.fullWidth / 4;
+        uint base = y * 4 * pitch + x;
+        vec4 sum = data[base] + data[base + pitch] + data[base + 2*pitch] + data[base + 3*pitch];
+        float average = dot(sum, vec4(1.0 / 16.0));
+        value += fma(vec4(average), weights[channel], weights[6 + channel]);
+    }
+    uint dst = p.dst + (y * pitch + x) * p.outputs + channel;
+    if ((p.mode & 1) != 0) data[dst] = value;
+    else temp[dst] = value;
+}
+
+vec4 accumulate(vec4 sum, vec4 v, vec4 w0, vec4 w1, vec4 w2, vec4 w3) {
+    sum = fma(v.xxxx, w0, sum);
+    sum = fma(v.yyyy, w1, sum);
+    sum = fma(v.zzzz, w2, sum);
+    return fma(v.wwww, w3, sum);
+}
+
+void main() {
+    uint channel = gl_GlobalInvocationID.x % p.outputs;
+    uint x = 2 * (gl_GlobalInvocationID.x / p.outputs), y = 2 * gl_GlobalInvocationID.y;
+    uint width = p.width / p.stride, height = p.height / p.stride;
+    if (x >= width || y >= height) return;
+    uint weight = p.weight + channel;
+    vec4 a = weights[weight + p.kernel * p.kernel * p.inputs * 4 * p.outputs];
+    vec4 b = a, c = a, d = a;
+    uint dx = p.stride * p.inputs, dy = dx * p.width;
+    for (uint j = 0; j < p.kernel; ++j) {
+        uint sy = y * p.stride + j - p.kernel / 2;
+        for (uint i = 0; i < p.kernel; ++i) {
+            uint sx = x * p.stride + i - p.kernel / 2;
+            uint base = p.src + (sy * p.width + sx) * p.inputs;
+            bool interior = sx < p.width - p.stride && sy < p.height - p.stride;
+            for (uint k = 0; k < p.inputs; ++k) {
+                vec4 v0, v1, v2, v3;
+                if (interior) {
+                    v0 = loadPixel(base + k);
+                    v1 = loadPixel(base + k + dx);
+                    v2 = loadPixel(base + k + dy);
+                    v3 = loadPixel(base + k + dx + dy);
+                } else {
+                    v0 = sx < p.width && sy < p.height ? loadPixel(base + k) : vec4(0);
+                    v1 = sx+p.stride < p.width && sy < p.height ? loadPixel(base + k + dx) : vec4(0);
+                    v2 = sx < p.width && sy+p.stride < p.height ? loadPixel(base + k + dy) : vec4(0);
+                    v3 = sx+p.stride < p.width && sy+p.stride < p.height ? loadPixel(base + k + dx + dy) : vec4(0);
+                }
+                vec4 w0 = weights[weight], w1 = weights[weight + p.outputs];
+                vec4 w2 = weights[weight + 2*p.outputs], w3 = weights[weight + 3*p.outputs];
+                weight += 4 * p.outputs;
+                a = accumulate(a, v0, w0, w1, w2, w3);
+                b = accumulate(b, v1, w0, w1, w2, w3);
+                c = accumulate(c, v2, w0, w1, w2, w3);
+                d = accumulate(d, v3, w0, w1, w2, w3);
+            }
+        }
+    }
+    storePixel(x, y, channel, a);
+    if (x + 1 < width) storePixel(x+1, y, channel, b);
+    if (y + 1 < height) {
+        storePixel(x, y+1, channel, c);
+        if (x + 1 < width) storePixel(x+1, y+1, channel, d);
+    }
+}

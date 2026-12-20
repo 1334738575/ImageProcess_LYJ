@@ -1,0 +1,15 @@
+#version 450
+#include "aliked.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uint x = gl_GlobalInvocationID.x / p.inputs, y = gl_GlobalInvocationID.y;
+    if (x >= p.width) return;
+    uint c = gl_GlobalInvocationID.x % p.inputs;
+    vec4 sum = vec4(0);
+    for (uint j = 0; j < p.kernel; ++j) {
+        uint row = (y * p.kernel + j) * p.width * p.kernel;
+        for (uint i = 0; i < p.kernel; ++i)
+            sum += tmp[p.src + (row + x * p.kernel + i) * p.inputs + c];
+    }
+    tmp[(y * p.width + x) * p.inputs + c] = sum / float(p.kernel * p.kernel);
+}

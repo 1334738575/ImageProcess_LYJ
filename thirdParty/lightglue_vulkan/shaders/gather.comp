@@ -1,0 +1,11 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint row = gl_WorkGroupID.x, i = gl_LocalInvocationID.x;
+    uint original = uint(data[p.meta + row].x);
+    data[p.dst + 64 * row + i] = data[p.src + 64 * original + i];
+    if (i < 16)
+        data[p.result + 16 * row + i] = data[p.aux + 16 * original + i];
+}

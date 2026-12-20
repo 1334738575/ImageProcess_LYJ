@@ -1,0 +1,40 @@
+#version 450
+#include "common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// Each invocation accumulates a 4 x 4 register tile. Input and output channels
+// are multiples of 256. The workspace reserves the final partial row tile.
+void main() {
+    uint col = gl_GlobalInvocationID.x;
+    uint row = gl_GlobalInvocationID.y * 4;
+    if (row >= p.rows) return;
+    uint w = p.weight + col;
+    vec4 a = weights[w + 4 * p.stride * p.cols];
+    vec4 b = a, c = a, d = a;
+    uint stepIn = p.mode == 1 ? 64 : p.stride;
+    for (uint k = 0; k < p.stride; ++k) {
+        // FFN input is [descriptor, attention context], stored in two planes.
+        uint base = p.mode == 1 && k >= 64 ? p.aux + k - 64 : p.src + k;
+        base += row * stepIn;
+        vec4 x = data[base], y = data[base + stepIn];
+        vec4 z = data[base + 2 * stepIn], t = data[base + 3 * stepIn];
+        vec4 w0 = weights[w], w1 = weights[w + p.cols];
+        vec4 w2 = weights[w + 2 * p.cols], w3 = weights[w + 3 * p.cols];
+        w += 4 * p.cols;
+        a += x.x * w0 + x.y * w1 + x.z * w2 + x.w * w3;
+        b += y.x * w0 + y.y * w1 + y.z * w2 + y.w * w3;
+        c += z.x * w0 + z.y * w1 + z.z * w2 + z.w * w3;
+        d += t.x * w0 + t.y * w1 + t.z * w2 + t.w * w3;
+    }
+    uint outBase = p.dst + row * p.cols + col;
+    if (p.mode == 2) {
+        a += data[outBase];
+        b += data[outBase + p.cols];
+        c += data[outBase + 2 * p.cols];
+        d += data[outBase + 3 * p.cols];
+    }
+    data[outBase] = a;
+    data[outBase + p.cols] = b;
+    data[outBase + 2 * p.cols] = c;
+    data[outBase + 3 * p.cols] = d;
+}

@@ -1,0 +1,31 @@
+#version 450
+#include "xfeat.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= p.width || y >= p.height) return;
+    uint cell = y * p.width + x;
+    if (cell == 0) data[p.dst].x = 0.0; // Reset the sparse candidate counter.
+    uint logits = p.src + 17 * cell;
+    float dustbin = temp[logits + 16].x;
+    float peak = dustbin;
+    float length2 = 0;
+    for (uint i = 0; i < 16; ++i) {
+        vec4 s = temp[logits + i];
+        peak = max(peak, max(max(s.x,s.y), max(s.z,s.w)));
+        vec4 v = temp[cell * 16 + i];
+        length2 += dot(v, v);
+    }
+    float total = exp(dustbin - peak);
+    float invLength = inversesqrt(max(length2, 1e-24));
+    for (uint i = 0; i < 16; ++i) {
+        total += dot(exp(temp[logits + i] - peak), vec4(1));
+        temp[cell * 16 + i] *= invLength;
+    }
+    for (uint i = 0; i < 16; ++i) {
+        uint dst = (y * 8 + i / 2) * p.width * 2 + x * 2 + i % 2;
+        data[dst] = exp(temp[logits + i] - peak) / total;
+    }
+    data[p.aux + cell].x = 1.0 / (1.0 + exp(-data[p.aux + cell].x));
+}

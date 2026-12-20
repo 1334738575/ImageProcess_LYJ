@@ -1,0 +1,27 @@
+#version 450
+#include "common.glsl"
+#include "reduce.glsl"
+layout(local_size_x = 64) in;
+
+vec4 gelu(vec4 x) {
+    // erf approximation (Abramowitz & Stegun 7.1.26).
+    vec4 u = abs(x) * 0.7071067811865475;
+    vec4 t = 1.0 / (1.0 + 0.3275911 * u);
+    vec4 poly = ((((1.061405429 * t - 1.453152027) * t + 1.421413741)
+                  * t - 0.284496736) * t + 0.254829592) * t;
+    return x * 0.5 * (1.0 + sign(x) * (1.0 - poly * exp(-u * u)));
+}
+
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint offset = p.src + 128 * gl_WorkGroupID.x + i;
+    vec4 a = data[offset], b = data[offset + 64];
+    float mean = reduce64(sum4(a + b), false) / 512.0;
+    a -= mean;
+    b -= mean;
+    float var = reduce64(dot(a, a) + dot(b, b), false) / 512.0;
+    float inv = inversesqrt(var + 1e-5);
+    uint w = p.weight + i;
+    data[offset] = gelu(a * inv * weights[w] + weights[w + 128]);
+    data[offset + 64] = gelu(b * inv * weights[w + 64] + weights[w + 192]);
+}

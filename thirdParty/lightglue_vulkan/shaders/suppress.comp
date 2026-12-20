@@ -1,0 +1,41 @@
+#version 450
+#define SCALAR_MAPS
+#include "superpoint.glsl"
+layout(std430, binding = 1) buffer Heat { float heat[]; };
+layout(std430, binding = 2) buffer Scratch { float maps[]; };
+layout(local_size_x = 16, local_size_y = 8) in;
+
+// Separable 9x9 maximum. Each pass uses distinct input and output planes.
+// 0: initial maxima, 1: suppress neighbors, 2: add maxima, 3: final selection.
+void main() {
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= p.width || y >= p.height) return;
+    uint id = y * p.width + x;
+    uint size = p.width * p.height;
+    float peak = 0.0;
+    if (p.inputs == 0) {
+        for (uint i = max(x, 4u) - 4; i <= min(x + 4, p.width - 1); ++i) {
+            uint k = y * p.width + i;
+            float s = p.mode == 0 ? heat[p.src + k] : maps[(p.mode == 1 ? 0 : size) + k];
+            peak = max(peak, s);
+        }
+        maps[2 * size + id] = peak;
+        return;
+    }
+    for (uint j = max(y, 4u) - 4; j <= min(y + 4, p.height - 1); ++j)
+        peak = max(peak, maps[2 * size + j * p.width + x]);
+
+    float value = heat[p.src + id];
+    if (p.mode == 0) {
+        maps[id] = value == peak ? 1.0 : 0.0;
+    } else if (p.mode == 1) {
+        maps[size + id] = peak > 0.0 ? -1.0 : value;
+    } else {
+        bool keep = maps[id] > 0.0 || maps[size + id] == peak;
+        if (p.mode == 2) maps[id] = keep ? 1.0 : 0.0;
+        else {
+            bool inside = x >= 4 && y >= 4 && x + 4 < p.width && y + 4 < p.height;
+            heat[p.src + id] = keep && inside && value > 0.0005 ? value : 0.0;
+        }
+    }
+}

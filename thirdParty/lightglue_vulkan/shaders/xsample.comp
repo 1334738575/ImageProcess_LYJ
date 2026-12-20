@@ -1,0 +1,37 @@
+#version 450
+#include "xfeat.glsl"
+layout(local_size_x = 16) in;
+shared float norms[16];
+
+// Bicubic grid_sample, cubic convolution coefficient -0.75 and zero padding.
+vec4 cubic(float t) {
+    const float a = -0.75;
+    vec2 v = vec2(t, 1.0-t);
+    vec2 inner = ((a+2.0)*v - (a+3.0))*v*v + 1.0;
+    v += 1.0;
+    vec2 outer = ((a*v - 5.0*a)*v + 8.0*a)*v - 4.0*a;
+    return vec4(outer.x, inner.x, inner.y, outer.y);
+}
+
+void main() {
+    uint point = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+    uvec2 size = uvec2(p.width, p.height) / 8;
+    vec2 pos = sampleLocation(uvec2(data[point].xy), vec2(size));
+    ivec2 origin = ivec2(floor(pos)) - 1;
+    vec4 wx = cubic(fract(pos.x)), wy = cubic(fract(pos.y));
+    vec4 result = vec4(0);
+    for (int j = 0; j < 4; ++j) {
+        vec4 row = vec4(0);
+        for (int i = 0; i < 4; ++i) {
+            uvec2 cell = uvec2(origin + ivec2(i, j));
+            if (all(lessThan(cell, size)))
+                row += temp[(cell.y * size.x + cell.x) * 16 + lane] * wx[i];
+        }
+        result += row * wy[j];
+    }
+    norms[lane] = dot(result, result);
+    barrier();
+    float total = 0;
+    for (uint i = 0; i < 16; ++i) total += norms[i];
+    data[p.dst + point * 16 + lane] = result * inversesqrt(max(total, 1e-24));
+}
