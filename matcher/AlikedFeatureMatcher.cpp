@@ -128,6 +128,7 @@ namespace SLAM_LYJ_Tex
         Options options;
         std::unique_ptr<LgvkAliked, decltype(&lgvk_destroy_aliked)> extractor{nullptr, lgvk_destroy_aliked};
         std::vector<float> xy, scores;
+        std::vector<unsigned char> image_bytes;
 
         explicit Impl(const Options& opts) : options(opts)
         {
@@ -157,12 +158,17 @@ namespace SLAM_LYJ_Tex
             std::cout << "[ALIKED] " << lgvk_aliked_device(state.extractor.get())
                       << ", dimensions=" << options.dimensions << ", max_points=" << options.max_points << "\n";
         }
-        cv::Mat image;
-        if (!frame.comImg || !frame.comImg->decompressCVMat(image) || image.empty())
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        auto& bytes = state.image_bytes;
+        if (!frame.comImg || !frame.comImg->decompress(bytes, width, height, channels) ||
+            bytes.empty() || width <= 0 || height <= 0 || (channels != 1 && channels != 3))
             throw std::runtime_error("Missing image for frame " + std::to_string(frame.id));
-        if (image.channels() == 3) cv::cvtColor(image, image, cv::COLOR_BGR2RGB);
-        LgvkImage input{image.data, uint32_t(image.cols), uint32_t(image.rows),
-                        uint32_t(image.channels()), uint32_t(image.step[0])};
+        // CompressedImage::decompress yields RGB (or grayscale) directly. Keep
+        // that layout for ALIKED and avoid RGB -> BGR -> RGB conversions.
+        LgvkImage input{bytes.data(), uint32_t(width), uint32_t(height),
+                        uint32_t(channels), uint32_t(static_cast<size_t>(width) * channels)};
         cv::Mat desc(options.max_points, options.dimensions, CV_32F);
         int count = lgvk_aliked_extract(state.extractor.get(), input, options.max_points, options.min_score,
                                        state.xy.data(), desc.ptr<float>(), state.scores.data());

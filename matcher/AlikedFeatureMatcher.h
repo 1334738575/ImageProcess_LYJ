@@ -16,7 +16,7 @@ namespace SLAM_LYJ_Tex
         {
             int dimensions = 64; // T16 = 64, N16 = 128
             int max_points = 4096;
-            float min_score = 0.01f;
+            float min_score = 0.05f;
             float min_cosine = 0.82f;
             bool guided = true;
             std::filesystem::path model_directory; // defaults to the SDK bin/aliked directory
