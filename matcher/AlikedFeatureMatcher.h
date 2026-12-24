@@ -31,7 +31,8 @@ namespace SLAM_LYJ_Tex
         using Verify = std::function<void(std::vector<SLAM_LYJ_Abstract::MatchDataTexAbr*>&)>;
         void matchPairs(const std::vector<SLAM_LYJ_Abstract::FrameDataTexAbr*>& frames,
                         const std::vector<COMMON_LYJ::Pose3D>& prior_tcws,
-                        std::vector<MatchDataTex>& pairs, const Verify& verify = {});
+                        std::vector<MatchDataTex>& pairs, const Verify& verify = {},
+                        const std::function<bool()>& should_stop = {});
 
     private:
         struct Impl;

@@ -169,8 +169,23 @@ namespace SLAM_LYJ_Tex
         if (count < 0) throw std::runtime_error(lgvk_aliked_error());
         std::vector<cv::KeyPoint> points;
         points.reserve(count);
+        // Pixels outside the invertible fisheye domain have no bearing.
+        // Keep valid rows aligned so one bad pixel cannot disable pose guidance.
+        const bool fisheye = frame.cam && frame.cam->getType() == COMMON_LYJ::FISHEYE;
         for (int i = 0; i < count; ++i)
-            points.emplace_back(state.xy[2*i], state.xy[2*i+1], 1.f, -1.f, state.scores[i]);
+        {
+            const float x = state.xy[2*i], y = state.xy[2*i+1];
+            if (fisheye)
+            {
+                Eigen::Vector3d ray;
+                frame.cam->image2Ray(x, y, ray);
+                if (!ray.allFinite() || ray.squaredNorm() < 1e-16) continue;
+            }
+            const int row = static_cast<int>(points.size());
+            if (row != i) desc.row(i).copyTo(desc.row(row));
+            points.emplace_back(x, y, 1.f, -1.f, state.scores[i]);
+        }
+        count = static_cast<int>(points.size());
         frame.orbKeypoints = std::move(points);
         frame.orbDescriptors = desc.rowRange(0, count);
         frame.keypoint_to_landmark.assign(count, -1);
@@ -180,7 +195,8 @@ namespace SLAM_LYJ_Tex
 
     void AlikedFeatureMatcher::matchPairs(
         const std::vector<FrameDataTexAbr*>& frames, const std::vector<COMMON_LYJ::Pose3D>& poses,
-        std::vector<MatchDataTex>& pairs, const Verify& verify)
+        std::vector<MatchDataTex>& pairs, const Verify& verify,
+        const std::function<bool()>& should_stop)
     {
         const auto& options = impl_->options;
         if (pairs.empty()) return;
@@ -293,7 +309,10 @@ namespace SLAM_LYJ_Tex
             times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
         };
         for (size_t i = 0; i < pairs.size(); ++i)
+        {
+            if (should_stop && should_stop()) return;
             matchPair(i, use_prior);
+        }
 
         size_t retries = 0;
         if (verify)
@@ -306,6 +325,7 @@ namespace SLAM_LYJ_Tex
             // A plausible prior can still remove the few high-parallax observations.
             for (size_t i : guided)
             {
+                if (should_stop && should_stop()) return;
                 if (pairs[i].orbInitialCandidate.valid) continue;
                 matchPair(i, false);
                 pending.push_back(&pairs[i]);

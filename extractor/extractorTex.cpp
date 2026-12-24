@@ -218,30 +218,17 @@ namespace SLAM_LYJ_Tex
             return;
 
         try {
-            const auto *fisheye = dynamic_cast<const COMMON_LYJ::FisheyeCamera *>(frame->cam.get());
-            if (fisheye == nullptr)
+            if (descriptor_type_ == DescriptorType::Orb)
             {
-                if (descriptor_type_ == DescriptorType::Orb)
-                {
-                    sift_->detect(gray_input, kps);
-                    if (orb_descriptor_) orb_descriptor_->compute(gray_input, kps, descs);
-                }
-                else
-                    sift_->detectAndCompute(gray_input, cv::noArray(), kps, descs);
+                sift_->detect(gray_input, kps);
+                // SIFT packs layer and subpixel scale into octave. ORB expects
+                // a pyramid level and samples these points on the input image.
+                for (auto& keypoint : kps)
+                    keypoint.octave = 0;
+                orb_descriptor_->compute(gray_input, kps, descs);
             }
             else
-            {
-                // Keep the original fisheye image for the same full-field
-                // support as COLMAP. Geometry later uses the fisheye camera
-                // model to convert these pixels into rays.
-                if (descriptor_type_ == DescriptorType::Orb)
-                {
-                    sift_->detect(gray_input, kps);
-                    if (orb_descriptor_) orb_descriptor_->compute(gray_input, kps, descs);
-                }
-                else
-                    sift_->detectAndCompute(gray_input, cv::noArray(), kps, descs);
-            }
+                sift_->detectAndCompute(gray_input, cv::noArray(), kps, descs);
         }
         catch (const cv::Exception&) {
             return;
