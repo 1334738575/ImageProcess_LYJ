@@ -34,4 +34,17 @@ RansacStats ransac_relpose_camera(const std::vector<Point2D>& x1,
                                   CameraPose* best_model,
                                   std::vector<char>* best_inliers);
 
+// Helpers used by the GPU-accelerated RANSAC path. They share the exact
+// tangent-Sampson scoring and refinement implementation above.
+RansacStats score_relpose_camera(const CameraPose& pose,
+                                 const CameraRelativeData& data,
+                                 double max_error,
+                                 std::vector<char>* inliers);
+
+RansacStats refine_relpose_camera(const CameraRelativeData& data,
+                                  double max_error,
+                                  const BundleOptions& bundle,
+                                  CameraPose* pose,
+                                  std::vector<char>* inliers);
+
 } // namespace poseliblyj

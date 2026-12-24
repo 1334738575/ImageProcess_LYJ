@@ -5,6 +5,7 @@
 #include <atomic>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -22,6 +23,9 @@
 #else
 #include "PoselibLyj/homography.h"
 #include "PoselibLyj/relative_pose.h"
+#if defined(SLAM_LYJ_WITH_VULKAN_ALIKED)
+#include "GpuEssentialRansac.h"
+#endif
 #endif
 
 using namespace SLAM_LYJ_Abstract;
@@ -296,7 +300,10 @@ namespace SLAM_LYJ_Tex
         bool spherical_rays,
         CameraPose& essential_camera_pose,
         cv::Mat& essential_mask,
-        int& essential_inlier_count) {
+        int& essential_inlier_count,
+        bool allow_gpu = true,
+        bool* used_gpu = nullptr) {
+        if (used_gpu) *used_gpu = false;
         if (pts1.size() < 5 || pts1.size() != pts2.size()) {
             return false;
         }
@@ -335,8 +342,41 @@ namespace SLAM_LYJ_Tex
                 pose_backend::CameraRelativeData camera_data;
                 if (!makeCameraRelativeData(pts1, pts2, cam1, cam2, &camera_data))
                     return false;
-                stats = pose_backend::ransac_relpose_camera(
-                    x1, x2, camera_data, options, &pose, &inliers);
+#if defined(SLAM_LYJ_WITH_VULKAN_ALIKED)
+                static const bool gpu_ransac_enabled = []() {
+                    const char* value = std::getenv("FASTSFM_GPU_RANSAC");
+                    return value == nullptr || std::string(value) != "0";
+                }();
+                bool gpu_done = false;
+                if (gpu_ransac_enabled && allow_gpu)
+                {
+                    GpuEssentialRansacResult gpu_result = gpuEssentialRansac(
+                        camera_data, error_threshold, options.bundle);
+                    if (gpu_result.valid)
+                    {
+                        const std::size_t gpu_inliers = static_cast<std::size_t>(
+                            std::count(gpu_result.inliers.begin(), gpu_result.inliers.end(),
+                                       static_cast<char>(1)));
+                        if (gpu_result.inliers.size() == pts1.size() &&
+                            static_cast<int>(gpu_inliers) >= min_inliers)
+                        {
+                            pose = gpu_result.pose;
+                            inliers = std::move(gpu_result.inliers);
+                            stats.num_inliers = gpu_inliers;
+                            stats.inlier_ratio = inliers.empty()
+                                ? 0.0 : static_cast<double>(stats.num_inliers) / static_cast<double>(inliers.size());
+                            stats.iterations = gpu_result.iterations;
+                            gpu_done = true;
+                            if (used_gpu) *used_gpu = true;
+                        }
+                    }
+                }
+                if (!gpu_done)
+#endif
+                {
+                    stats = pose_backend::ransac_relpose_camera(
+                        x1, x2, camera_data, options, &pose, &inliers);
+                }
             }
             else {
                 stats = pose_backend::ransac_relpose(x1, x2, options, &pose, &inliers);
@@ -1238,6 +1278,15 @@ namespace SLAM_LYJ_Tex
             pose_pts2 = pixel_pts2;
             pose_error_threshold = 2.0;
 #else
+#if defined(SLAM_LYJ_WITH_VULKAN_ALIKED)
+            // Pinhole cameras are calibrated too. Use pixel-space,
+            // camera-aware tangent-Sampson so both pinhole and fisheye
+            // essential filtering go through the same GPU RANSAC scorer.
+            pose_pts1 = pixel_pts1;
+            pose_pts2 = pixel_pts2;
+            pose_error_threshold = 2.0;
+            spherical_rays = true;
+#else
             const bool camera_aware = cam1->getType() == COMMON_LYJ::FISHEYE ||
                 cam2->getType() == COMMON_LYJ::FISHEYE;
             if (camera_aware) {
@@ -1250,15 +1299,17 @@ namespace SLAM_LYJ_Tex
                 pose_pts2 = normalizeImagePoints(pts2, *cam2);
             }
 #endif
+#endif
         }
 
         CameraPose essential_camera_pose;
         cv::Mat essential_mask;
         int essential_inlier_count = 0;
+        bool essential_used_gpu = false;
         const bool essential_ok = estimateEssentialPosePoselibLyj(
             pose_pts1, pose_pts2, *cam1, *cam2, pose_error_threshold, kMinModelInliers,
             spherical_rays,
-            essential_camera_pose, essential_mask, essential_inlier_count);
+            essential_camera_pose, essential_mask, essential_inlier_count, true, &essential_used_gpu);
 
         // Non-pinhole geometry is evaluated with the essential matrix on
         // normalized spherical rays. Do not fall back to a homography.
@@ -1269,10 +1320,35 @@ namespace SLAM_LYJ_Tex
             inliers = 0;
             return 0;
         }
-        const std::vector<char> essential_full_mask = expandMask(essential_mask);
-        const InitialPairTriangulationStats essential_tri_stats = evaluateInitialPairTriangulation(
+        std::vector<char> essential_full_mask = expandMask(essential_mask);
+        InitialPairTriangulationStats essential_tri_stats = evaluateInitialPairTriangulation(
             *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
             essential_full_mask, 1.0, 0.9995);
+        if (essential_used_gpu && essential_tri_stats.valid_points < kMinTriangulatedPoints)
+        {
+            // The GPU's E-only RANSAC can occasionally accept a model that
+            // does not survive cheirality/triangulation. Retry this rare pair
+            // with the full PoseLib path instead of dropping the link.
+            CameraPose fallback_pose;
+            cv::Mat fallback_mask;
+            int fallback_inlier_count = 0;
+            if (estimateEssentialPosePoselibLyj(
+                    pose_pts1, pose_pts2, *cam1, *cam2, pose_error_threshold, kMinModelInliers,
+                    spherical_rays, fallback_pose, fallback_mask, fallback_inlier_count, false))
+            {
+                std::vector<char> fallback_full_mask = expandMask(fallback_mask);
+                InitialPairTriangulationStats fallback_tri_stats = evaluateInitialPairTriangulation(
+                    *cam1, *cam2, fallback_pose, kps1, kps2, matches,
+                    fallback_full_mask, 1.0, 0.9995);
+                if (fallback_tri_stats.valid_points >= kMinTriangulatedPoints)
+                {
+                    essential_camera_pose = fallback_pose;
+                    essential_inlier_count = fallback_inlier_count;
+                    essential_full_mask = std::move(fallback_full_mask);
+                    essential_tri_stats = std::move(fallback_tri_stats);
+                }
+            }
+        }
         if (essential_tri_stats.valid_points < kMinTriangulatedPoints) {
             inlier_mask.assign(matches.size(), 0);
             inliers = 0;
@@ -1341,6 +1417,29 @@ namespace SLAM_LYJ_Tex
             essential_tri_stats = evaluateInitialPairTriangulation(
                 *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
                 essential_full_mask, 1.0, 0.9995);
+        }
+        if (essential_ok && essential_used_gpu &&
+            essential_tri_stats.valid_points < kMinTriangulatedPoints)
+        {
+            CameraPose fallback_pose;
+            cv::Mat fallback_mask;
+            int fallback_inlier_count = 0;
+            if (estimateEssentialPosePoselibLyj(
+                    pose_pts1, pose_pts2, *cam1, *cam2, pose_error_threshold, kMinModelInliers,
+                    spherical_rays, fallback_pose, fallback_mask, fallback_inlier_count, false))
+            {
+                std::vector<char> fallback_full_mask = expandMask(fallback_mask);
+                InitialPairTriangulationStats fallback_tri_stats = evaluateInitialPairTriangulation(
+                    *cam1, *cam2, fallback_pose, kps1, kps2, matches,
+                    fallback_full_mask, 1.0, 0.9995);
+                if (fallback_tri_stats.valid_points >= kMinTriangulatedPoints)
+                {
+                    essential_camera_pose = fallback_pose;
+                    essential_inlier_count = fallback_inlier_count;
+                    essential_full_mask = std::move(fallback_full_mask);
+                    essential_tri_stats = std::move(fallback_tri_stats);
+                }
+            }
         }
 
         CameraPose homography_camera_pose;

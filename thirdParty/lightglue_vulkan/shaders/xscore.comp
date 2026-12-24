@@ -1,0 +1,63 @@
+#version 450
+#include "common.glsl"
+
+// One work group scores one essential-matrix candidate against all matches.
+// Work layout (vec4 units):
+//   [0, M)         rays1
+//   [M, 2M)        rays2
+//   [2M, 4M)       jacobian1 column0, column1
+//   [4M, 6M)       jacobian2 column0, column1
+//   [p.dst, ...)   p.cols essential matrices, three columns each
+// scores[candidate] = (inlier count, truncated squared cost, 0, 0)
+layout(local_size_x = 256) in;
+
+shared uint reduced_count[256];
+shared float reduced_cost[256];
+
+void main() {
+    const uint candidate = gl_WorkGroupID.x;
+    if (candidate >= p.cols) return;
+    const uint matchCount = p.rows;
+    const uint base = p.dst + candidate * 3;
+    const mat3 E = mat3(data[base + 0].xyz, data[base + 1].xyz, data[base + 2].xyz);
+    const mat3 Et = transpose(E);
+    const float threshold = uintBitsToFloat(p.aux);
+
+    uint local_count = 0;
+    float local_cost = 0.0;
+    for (uint index = gl_LocalInvocationID.x; index < matchCount; index += 256) {
+        const vec3 r1 = data[index].xyz;
+        const vec3 r2 = data[matchCount + index].xyz;
+        const uint j1 = 2 * matchCount + 2 * index;
+        const uint j2 = 4 * matchCount + 2 * index;
+        const vec3 E_r1 = E * r1;
+        const vec3 Et_r2 = Et * r2;
+        const float constraint = dot(r2, E_r1);
+        const vec2 tangent1 = vec2(dot(data[j1].xyz, Et_r2), dot(data[j1 + 1].xyz, Et_r2));
+        const vec2 tangent2 = vec2(dot(data[j2].xyz, E_r1), dot(data[j2 + 1].xyz, E_r1));
+        const float denominator = dot(tangent1, tangent1) + dot(tangent2, tangent2);
+        float error = 1.0e30;
+        if (denominator > 1.0e-12) {
+            const float value = constraint * constraint / denominator;
+            if (value >= 0.0) error = value;
+        }
+        const float clipped = min(error, threshold);
+        local_cost += clipped;
+        if (error < threshold) ++local_count;
+    }
+
+    const uint lane = gl_LocalInvocationID.x;
+    reduced_count[lane] = local_count;
+    reduced_cost[lane] = local_cost;
+    barrier();
+    for (uint stride = 128; stride > 0; stride >>= 1) {
+        if (lane < stride) {
+            reduced_count[lane] += reduced_count[lane + stride];
+            reduced_cost[lane] += reduced_cost[lane + stride];
+        }
+        barrier();
+    }
+    if (lane == 0) {
+        scores[candidate] = vec4(float(reduced_count[0]), reduced_cost[0], 0.0, 0.0);
+    }
+}

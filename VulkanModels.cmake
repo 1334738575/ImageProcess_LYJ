@@ -29,16 +29,22 @@ if(SLAM_LYJ_WITH_VULKAN_ALIKED)
     set(shaders "${model_source}/shaders")
     set(assets "${SLAM_LYJ_RUNTIME_DIR}/aliked")
     set(guided_shader "${CMAKE_CURRENT_BINARY_DIR}/ImageProcess_LYJ/xguided.spv")
+    set(score_shader "${CMAKE_CURRENT_BINARY_DIR}/ImageProcess_LYJ/xscore.spv")
     add_custom_command(OUTPUT "${guided_shader}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/ImageProcess_LYJ"
         COMMAND "${GLSLC}" --target-env=vulkan1.0 -O "${shaders}/xguided.comp" -o "${guided_shader}"
         DEPENDS "${shaders}/xguided.comp" "${shaders}/xfeat.glsl" "${shaders}/xmatch.glsl"
         VERBATIM)
+    add_custom_command(OUTPUT "${score_shader}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/ImageProcess_LYJ"
+        COMMAND "${GLSLC}" --target-env=vulkan1.0 -O "${shaders}/xscore.comp" -o "${score_shader}"
+        DEPENDS "${shaders}/xscore.comp" "${shaders}/common.glsl"
+        VERBATIM)
     add_custom_target(aliked_assets
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
             "$<TARGET_FILE_DIR:AlikedVulkan>/$<TARGET_PROPERTY:AlikedVulkan,LGVK_RESOURCE_FOLDER>" "${assets}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${guided_shader}" "${model_source}/models/LICENSE" "${assets}"
-        DEPENDS AlikedVulkan "${guided_shader}" VERBATIM)
+            "${guided_shader}" "${score_shader}" "${model_source}/models/LICENSE" "${assets}"
+        DEPENDS AlikedVulkan "${guided_shader}" "${score_shader}" VERBATIM)
     install(DIRECTORY "${assets}" DESTINATION bin)
 endif()

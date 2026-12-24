@@ -49,12 +49,12 @@ struct Buffer {
     Vec4* mapped = nullptr;
 };
 
-enum class Model { LightGlue, SuperPoint, XFeat, Mnn64, Aliked, Guided };
+enum class Model { LightGlue, SuperPoint, XFeat, Mnn64, Aliked, Guided, Ransac };
 enum Kernel { Position, Linear, Rotary, Similarity, Softmax, Context, Norm,
               Confidence, Gather, Assignment, FirstConv, Convolution, Detect,
               Normalize, Suppress, Sample, XFirst, XConv, XFuse, XUnfold, XMaps,
               XSuppress, XSample, XMatch, XBest, XGuided, AConv, APool, AFuse,
-              ASample, ADesc, KernelCount };
+              ASample, ADesc, XScore, KernelCount };
 inline constexpr uint maxPoints = 8192;
 inline constexpr uint divideUp(uint n, uint d) { return (n + d - 1) / d; }
 
@@ -198,10 +198,10 @@ public:
                                "first_conv", "conv", "detect", "normalize", "suppress", "sample",
                                "xfirst", "xconv", "xfuse", "xunfold", "xmaps", "xsuppress",
                                "xsample", "xmatch", "xbest", "xguided", "aconv", "apool",
-                               "afuse", "asample", "adesc"};
+                               "afuse", "asample", "adesc", "xscore"};
         static_assert(sizeof(names) / sizeof(names[0]) == KernelCount);
-        const Kernel first[] = {Position, FirstConv, XFirst, XMatch, AConv, XMatch};
-        const Kernel end[] = {FirstConv, XFirst, XGuided, XGuided, KernelCount, AConv};
+        const Kernel first[] = {Position, FirstConv, XFirst, XMatch, AConv, XMatch, XScore};
+        const Kernel end[] = {FirstConv, XFirst, XGuided, XGuided, XScore, AConv, KernelCount};
         const auto index = static_cast<size_t>(model);
         for (uint i = first[index]; i < end[index]; ++i) {
             auto code = readWords(directory / (std::string(names[i]) + ".spv"));
@@ -210,7 +210,8 @@ public:
             pipelines[i] = device->createComputePipelineUnique({}, {{}, stage, *pipelineLayout}).value;
         }
         // MNN shares the pipeline layout but never reads the model binding.
-        if (model == Model::Mnn64 || model == Model::Guided) weights = allocate(sizeof(Vec4));
+        if (model == Model::Mnn64 || model == Model::Guided || model == Model::Ransac)
+            weights = allocate(sizeof(Vec4));
     }
 
     Buffer uploadBuffer(const void* source, size_t bytes) {

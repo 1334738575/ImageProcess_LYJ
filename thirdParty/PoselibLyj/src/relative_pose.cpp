@@ -1008,4 +1008,57 @@ RansacStats ransac_relpose_camera(const std::vector<Point2D>& x1,
     return ransacRelposeImpl(x1, x2, opt, best_model, best_inliers, &data);
 }
 
+RansacStats score_relpose_camera(const CameraPose& pose,
+                                 const CameraRelativeData& data,
+                                 double max_error,
+                                 std::vector<char>* inliers) {
+    RansacStats stats;
+    if (inliers == nullptr || max_error <= 0.0) {
+        return stats;
+    }
+    const Score score = scorePoseCamera(pose, data, max_error * max_error, inliers);
+    stats.num_inliers = score.inlier_count;
+    stats.inlier_ratio = !data.rays1.empty()
+        ? static_cast<double>(score.inlier_count) / static_cast<double>(data.rays1.size())
+        : 0.0;
+    stats.model_score = score.cost;
+    return stats;
+}
+
+RansacStats refine_relpose_camera(const CameraRelativeData& data,
+                                  double max_error,
+                                  const BundleOptions& bundle,
+                                  CameraPose* pose,
+                                  std::vector<char>* inliers) {
+    RansacStats stats;
+    if (pose == nullptr || inliers == nullptr || max_error <= 0.0) {
+        return stats;
+    }
+    std::vector<char> current;
+    const Score current_score = scorePoseCamera(*pose, data, max_error * max_error, &current);
+    CameraPose refined = *pose;
+    const bool refined_ok = refineRelativePoseCamera(data, current, bundle, &refined);
+    if (refined_ok) {
+        std::vector<char> refined_inliers;
+        const Score refined_score = scorePoseCamera(
+            refined, data, max_error * max_error, &refined_inliers);
+        if (betterScore(refined_score, current_score)) {
+            *pose = refined;
+            current = std::move(refined_inliers);
+            stats.num_inliers = refined_score.inlier_count;
+            stats.model_score = refined_score.cost;
+            ++stats.refinements;
+        }
+    }
+    if (stats.num_inliers == 0) {
+        stats.num_inliers = current_score.inlier_count;
+        stats.model_score = current_score.cost;
+    }
+    stats.inlier_ratio = !data.rays1.empty()
+        ? static_cast<double>(stats.num_inliers) / static_cast<double>(data.rays1.size())
+        : 0.0;
+    *inliers = std::move(current);
+    return stats;
+}
+
 } // namespace poseliblyj

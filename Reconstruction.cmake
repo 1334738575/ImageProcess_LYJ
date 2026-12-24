@@ -21,6 +21,7 @@ slam_shared_library(ImageProcess_LYJ
     extractor/orb3Extractor.cpp
     matcher/AlikedFeatureMatcher.cpp
     matcher/matcherTex.cpp
+    matcher/GpuEssentialRansac.cpp
     pairGenerator/pairGeneratorTex.cpp)
 slam_headers(ImageProcess_LYJ
     Abstract AbstractTex AbstractTexSimple
