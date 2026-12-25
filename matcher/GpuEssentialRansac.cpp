@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -250,8 +251,12 @@ namespace SLAM_LYJ_Tex
             return result;
         }
 
+        const auto gpu_ransac_t0 = std::chrono::steady_clock::now();
+        double cpu_five_point_ms = 0.0;
+        double gpu_score_ms = 0.0;
         std::vector<lgvk::Vec4> packed;
         packMatches(data, packed);
+        const auto gpu_ransac_pack_end = std::chrono::steady_clock::now();
         std::vector<lgvk::Vec4> scores;
         std::vector<Vector3d> sample1(5), sample2(5);
         std::vector<Matrix3d> essentialBuffer;
@@ -285,8 +290,11 @@ namespace SLAM_LYJ_Tex
             if (gpuRansacTrace)
                 std::cerr << "[GPU-RANSAC] batch candidates=" << essentialBuffer.size()
                           << " points=" << pointCount << std::endl;
-            if (!sharedScorer().score(packed, static_cast<uint32_t>(pointCount),
-                                      essentialBuffer, thresholdSquared, scores))
+            const auto score_t0 = std::chrono::steady_clock::now();
+            const bool score_ok = sharedScorer().score(packed, static_cast<uint32_t>(pointCount),
+                                      essentialBuffer, thresholdSquared, scores);
+            gpu_score_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - score_t0).count();
+            if (!score_ok)
             {
                 return false;
             }
@@ -349,7 +357,10 @@ namespace SLAM_LYJ_Tex
                 sample2[k] = data.rays2[candidate];
             }
             minimalModels.clear();
-            if (poseliblyj::relpose_5pt(sample1, sample2, &minimalModels) != 0)
+            const auto five_point_t0 = std::chrono::steady_clock::now();
+            const int five_point_ret = poseliblyj::relpose_5pt(sample1, sample2, &minimalModels);
+            cpu_five_point_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - five_point_t0).count();
+            if (five_point_ret != 0)
             {
                 for (const Matrix3d& E : minimalModels)
                 {
@@ -366,6 +377,7 @@ namespace SLAM_LYJ_Tex
             }
         }
         if (!scoreBatch()) return result;
+        const auto gpu_ransac_loop_end = std::chrono::steady_clock::now();
         if (gpuRansacTrace)
             std::cerr << "[GPU-RANSAC] ransac done bestCost=" << bestCost
                       << " bestInliers=" << bestInlierCount << std::endl;
@@ -374,6 +386,7 @@ namespace SLAM_LYJ_Tex
             return result;
         }
 
+        const auto gpu_ransac_pose_t0 = std::chrono::steady_clock::now();
         CameraPose bestPose;
         std::vector<char> bestMask;
         poseliblyj::RansacStats bestPoseStats;
@@ -393,9 +406,11 @@ namespace SLAM_LYJ_Tex
         }
         if (!havePose)
             return result;
+        const auto gpu_ransac_pose_t1 = std::chrono::steady_clock::now();
 
         const poseliblyj::RansacStats refinedStats =
             poseliblyj::refine_relpose_camera(data, max_error, bundle, &bestPose, &bestMask);
+        const auto gpu_ransac_refine_end = std::chrono::steady_clock::now();
         if (gpuRansacTrace)
             std::cerr << "[GPU-RANSAC] refined inliers=" << bestMask.size()
                       << " count=" << refinedStats.num_inliers << std::endl;
@@ -405,6 +420,25 @@ namespace SLAM_LYJ_Tex
         result.inliers = std::move(bestMask);
         result.valid = true;
         (void)refinedStats;
+        if (gpuRansacTrace)
+        {
+            const double total_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - gpu_ransac_t0).count();
+            auto ms = [](const auto& a, const auto& b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            std::cerr << "[GPU-RANSAC] timing: points=" << pointCount
+                      << " iterations=" << result.iterations
+                      << " candidates=" << result.candidates
+                      << " pack_ms=" << ms(gpu_ransac_t0, gpu_ransac_pack_end)
+                      << " loop_ms=" << ms(gpu_ransac_pack_end, gpu_ransac_loop_end)
+                      << " cpu_5pt_ms=" << cpu_five_point_ms
+                      << " gpu_score_ms=" << gpu_score_ms
+                      << " loop_other_ms=" << (ms(gpu_ransac_pack_end, gpu_ransac_loop_end) - cpu_five_point_ms - gpu_score_ms)
+                      << " pose_choose_ms=" << ms(gpu_ransac_pose_t0, gpu_ransac_pose_t1)
+                      << " refine_ms=" << ms(gpu_ransac_pose_t1, gpu_ransac_refine_end)
+                      << " total_ms=" << total_ms << "\n";
+        }
         return result;
     }
 }

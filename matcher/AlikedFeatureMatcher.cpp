@@ -314,21 +314,28 @@ namespace SLAM_LYJ_Tex
                           [](const auto& l, const auto& r) { return l.queryIdx < r.queryIdx; });
             times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
         };
+        const auto match_loop_start = Clock::now();
         for (size_t i = 0; i < pairs.size(); ++i)
         {
             if (should_stop && should_stop()) return;
             matchPair(i, use_prior);
         }
+        const double match_loop_ms = std::chrono::duration<double, std::milli>(Clock::now() - match_loop_start).count();
 
         size_t retries = 0;
+        double verify_ms = 0.0;
+        double retry_match_ms = 0.0;
         if (verify)
         {
             std::vector<MatchDataTexAbr*> pending;
             pending.reserve(pairs.size());
             for (auto& pair : pairs) pending.push_back(&pair);
+            auto verify_start = Clock::now();
             verify(pending);
+            verify_ms += std::chrono::duration<double, std::milli>(Clock::now() - verify_start).count();
             pending.clear();
             // A plausible prior can still remove the few high-parallax observations.
+            auto retry_start = Clock::now();
             for (size_t i : guided)
             {
                 if (should_stop && should_stop()) return;
@@ -336,13 +343,24 @@ namespace SLAM_LYJ_Tex
                 matchPair(i, false);
                 pending.push_back(&pairs[i]);
             }
+            retry_match_ms = std::chrono::duration<double, std::milli>(Clock::now() - retry_start).count();
             retries = pending.size();
-            if (retries) verify(pending);
+            if (retries) {
+                auto verify2_start = Clock::now();
+                verify(pending);
+                verify_ms += std::chrono::duration<double, std::milli>(Clock::now() - verify2_start).count();
+            }
         }
         std::sort(times.begin(), times.end());
+        double match_sum_ms = 0.0;
+        for (double value : times) match_sum_ms += value;
         std::cout << "[ALIKED] pairs=" << pairs.size() << ", guided=" << guided.size()
                   << ", retries=" << retries << ", uploads=" << uploads << ", median match ms="
-                  << (times.empty() ? 0.0 : times[times.size()/2]) << "\n";
+                  << (times.empty() ? 0.0 : times[times.size()/2])
+                  << ", match_loop_ms=" << match_loop_ms
+                  << ", match_sum_ms=" << match_sum_ms
+                  << ", verify_ms=" << verify_ms
+                  << ", retry_ms=" << retry_match_ms << "\n";
     }
 }
 #endif

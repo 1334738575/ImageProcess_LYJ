@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <chrono>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -1182,6 +1183,7 @@ namespace SLAM_LYJ_Tex
         int& inliers = result->orbMatchInlierCount;
         InitialPairCandidate& candidate = result->orbInitialCandidate;
         candidate = InitialPairCandidate{};
+        const auto filter_t0 = std::chrono::steady_clock::now();
 
         const int i = id1;
         const int j = id2;
@@ -1310,6 +1312,7 @@ namespace SLAM_LYJ_Tex
             pose_pts1, pose_pts2, *cam1, *cam2, pose_error_threshold, kMinModelInliers,
             spherical_rays,
             essential_camera_pose, essential_mask, essential_inlier_count, true, &essential_used_gpu);
+        const auto filter_t_ransac = std::chrono::steady_clock::now();
 
         // Non-pinhole geometry is evaluated with the essential matrix on
         // normalized spherical rays. Do not fall back to a homography.
@@ -1324,6 +1327,7 @@ namespace SLAM_LYJ_Tex
         InitialPairTriangulationStats essential_tri_stats = evaluateInitialPairTriangulation(
             *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
             essential_full_mask, 1.0, 0.9995);
+        const auto filter_t_tri = std::chrono::steady_clock::now();
         if (essential_used_gpu && essential_tri_stats.valid_points < kMinTriangulatedPoints)
         {
             // The GPU's E-only RANSAC can occasionally accept a model that
@@ -1367,6 +1371,19 @@ namespace SLAM_LYJ_Tex
         candidate.valid = true;
         candidate.usable_matches = essential_tri_stats.usable_matches;
         candidate.usable_points = essential_tri_stats.usable_points;
+        if (std::getenv("FASTSFM_FILTER_TRACE") != nullptr)
+        {
+            const auto filter_t_end = std::chrono::steady_clock::now();
+            auto ms = [](const auto& a, const auto& b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            std::cerr << "[filter-trace] " << i << "->" << j
+                      << " matches=" << matches.size()
+                      << " inliers=" << inliers
+                      << " ransac_ms=" << ms(filter_t0, filter_t_ransac)
+                      << " tri_ms=" << ms(filter_t_ransac, filter_t_tri)
+                      << " total_ms=" << ms(filter_t0, filter_t_end) << "\n";
+        }
         return inliers;
         }
 
