@@ -28,6 +28,29 @@ namespace SLAM_LYJ_Tex
 		std::vector<cv::DMatch> matches;
 	};
 
+	struct MatchFilterThresholds
+	{
+		// Pixel-space Sampson / reprojection thresholds and inlier gates used by
+		// the geometric match verification (MatcherTex::filerMatches).
+		double pose_error_px = 2.0;
+		double reprojection_error_px = 1.0;
+		int min_model_inliers = 80;
+		int min_triangulated_points = 20;
+
+		// Looser thresholds for the texture-mesh joint alignment mode: the
+		// initial poses are only approximate, so keep the geometric verification
+		// (filters obviously wrong matches) but accept noisier inliers.
+		static MatchFilterThresholds relaxed()
+		{
+			MatchFilterThresholds t;
+			t.pose_error_px = 4.0;
+			t.reprojection_error_px = 2.0;
+			t.min_model_inliers = 20;
+			t.min_triangulated_points = 8;
+			return t;
+		}
+	};
+
 	struct SurfaceLine3DMatchOptions
 	{
 		double max_distance = 0.05;
@@ -56,7 +79,8 @@ namespace SLAM_LYJ_Tex
 			FrameDataTexAbr* _frame1,
 			FrameDataTexAbr* _frame2,
 			MatchDataTexAbr* _result,
-			double center_region_fraction = 0.0);
+			double center_region_fraction = 0.0,
+			const MatchFilterThresholds& thresholds = MatchFilterThresholds{});
 		static bool matchSurfaceLines3D(
 			const std::vector<std::vector<SurfaceLine3DFeatureTex>>& features_by_view,
 			const std::vector<std::pair<int, int>>& view_pairs,

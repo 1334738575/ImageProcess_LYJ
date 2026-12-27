@@ -1151,7 +1151,8 @@ namespace SLAM_LYJ_Tex
         FrameDataTexAbr* _frame1,
         FrameDataTexAbr* _frame2,
         MatchDataTexAbr* _result,
-        double center_region_fraction)
+        double center_region_fraction,
+        const MatchFilterThresholds& thresholds)
     {
         if (!_frame1 || !_frame2 || !_result)
             return 0;
@@ -1187,8 +1188,8 @@ namespace SLAM_LYJ_Tex
 
         const int i = id1;
         const int j = id2;
-        constexpr int kMinModelInliers = 80;
-        constexpr int kMinTriangulatedPoints = 20;
+        const int kMinModelInliers = thresholds.min_model_inliers;
+        const int kMinTriangulatedPoints = thresholds.min_triangulated_points;
 
         std::vector<cv::Point2f> pts1;
         std::vector<cv::Point2f> pts2;
@@ -1253,7 +1254,7 @@ namespace SLAM_LYJ_Tex
         };
 
 		const double mean_focal = 0.25 * (cam1->fx() + cam1->fy() + cam2->fx() + cam2->fy());
-		const double normalized_threshold = mean_focal > 1e-9 ? 2.0 / mean_focal : 1e-3;
+		const double normalized_threshold = mean_focal > 1e-9 ? thresholds.pose_error_px / mean_focal : 1e-3;
 		std::vector<cv::Point2d> pixel_pts1;
 		std::vector<cv::Point2d> pixel_pts2;
 		pixel_pts1.reserve(pts1.size());
@@ -1272,13 +1273,13 @@ namespace SLAM_LYJ_Tex
             // Both camera-aware backends score in pixel units: external
             // PoseLib unprojects pixels itself, while the internal backend
             // uses d(ray)/d(pixel) in its tangent-Sampson denominator.
-            pose_error_threshold = 2.0;
+            pose_error_threshold = thresholds.pose_error_px;
         }
         else {
 #ifdef SLAM_LYJ_USE_EXTERNAL_POSELIB
             pose_pts1 = pixel_pts1;
             pose_pts2 = pixel_pts2;
-            pose_error_threshold = 2.0;
+            pose_error_threshold = thresholds.pose_error_px;
 #else
 #if defined(SLAM_LYJ_WITH_VULKAN_ALIKED)
             // Pinhole cameras are calibrated too. Use pixel-space,
@@ -1286,7 +1287,7 @@ namespace SLAM_LYJ_Tex
             // essential filtering go through the same GPU RANSAC scorer.
             pose_pts1 = pixel_pts1;
             pose_pts2 = pixel_pts2;
-            pose_error_threshold = 2.0;
+            pose_error_threshold = thresholds.pose_error_px;
             spherical_rays = true;
 #else
             const bool camera_aware = cam1->getType() == COMMON_LYJ::FISHEYE ||
@@ -1294,7 +1295,7 @@ namespace SLAM_LYJ_Tex
             if (camera_aware) {
                 pose_pts1 = pixel_pts1;
                 pose_pts2 = pixel_pts2;
-                pose_error_threshold = 2.0;
+                pose_error_threshold = thresholds.pose_error_px;
             }
             else {
                 pose_pts1 = normalizeImagePoints(pts1, *cam1);
@@ -1326,7 +1327,7 @@ namespace SLAM_LYJ_Tex
         std::vector<char> essential_full_mask = expandMask(essential_mask);
         InitialPairTriangulationStats essential_tri_stats = evaluateInitialPairTriangulation(
             *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
-            essential_full_mask, 1.0, 0.9995);
+            essential_full_mask, thresholds.reprojection_error_px, 0.9995);
         const auto filter_t_tri = std::chrono::steady_clock::now();
         if (essential_used_gpu && essential_tri_stats.valid_points < kMinTriangulatedPoints)
         {
@@ -1343,7 +1344,7 @@ namespace SLAM_LYJ_Tex
                 std::vector<char> fallback_full_mask = expandMask(fallback_mask);
                 InitialPairTriangulationStats fallback_tri_stats = evaluateInitialPairTriangulation(
                     *cam1, *cam2, fallback_pose, kps1, kps2, matches,
-                    fallback_full_mask, 1.0, 0.9995);
+                    fallback_full_mask, thresholds.reprojection_error_px, 0.9995);
                 if (fallback_tri_stats.valid_points >= kMinTriangulatedPoints)
                 {
                     essential_camera_pose = fallback_pose;
@@ -1408,7 +1409,7 @@ namespace SLAM_LYJ_Tex
         bool homography_ok = false;
         if (homography_in_pixel_coords) {
             homography_ok = estimateHomographyPoselibLyj(
-                pts1, pts2, 2.0, kMinModelInliers,
+                pts1, pts2, thresholds.pose_error_px, kMinModelInliers,
                 homography, homography_mask, homography_inlier_count);
         }
         else {
@@ -1433,7 +1434,7 @@ namespace SLAM_LYJ_Tex
             essential_full_mask = expandMask(essential_mask);
             essential_tri_stats = evaluateInitialPairTriangulation(
                 *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
-                essential_full_mask, 1.0, 0.9995);
+                essential_full_mask, thresholds.reprojection_error_px, 0.9995);
         }
         if (essential_ok && essential_used_gpu &&
             essential_tri_stats.valid_points < kMinTriangulatedPoints)
@@ -1448,7 +1449,7 @@ namespace SLAM_LYJ_Tex
                 std::vector<char> fallback_full_mask = expandMask(fallback_mask);
                 InitialPairTriangulationStats fallback_tri_stats = evaluateInitialPairTriangulation(
                     *cam1, *cam2, fallback_pose, kps1, kps2, matches,
-                    fallback_full_mask, 1.0, 0.9995);
+                    fallback_full_mask, thresholds.reprojection_error_px, 0.9995);
                 if (fallback_tri_stats.valid_points >= kMinTriangulatedPoints)
                 {
                     essential_camera_pose = fallback_pose;
