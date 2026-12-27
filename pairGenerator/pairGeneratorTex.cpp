@@ -3,6 +3,7 @@
 #include <DBoW3.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <iterator>
@@ -11,7 +12,11 @@
 #include <memory>
 #include <set>
 #include <unordered_set>
+#include <thread>
 #include <vector>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 using namespace SLAM_LYJ_Abstract;
 namespace SLAM_LYJ_Tex
@@ -262,31 +267,82 @@ namespace SLAM_LYJ_Tex
 		}
 
 		size_t visible_pair_count = 0;
-		// Evaluate every pair, not only a greedy keyframe subset: two frames
-		// far apart in time but looking at the same mesh faces must still form
-		// a match pair. There is deliberately no per-frame pair cap here.
-		for (size_t id1 = 0; id1 < frame_count; ++id1)
+		size_t frames_with_faces = 0;
 		{
-			const std::vector<int>& faces1 = visible_faces[id1];
-			if (faces1.empty())
-				continue;
-			for (size_t id2 = id1 + 1; id2 < frame_count; ++id2)
+			// Evaluate every pair, not only a greedy keyframe subset: two frames
+			// far apart in time but looking at the same mesh faces must still form
+			// a match pair. There is deliberately no per-frame pair cap here.
+			//
+			// The visible-face lists hold ~4e5 faces per frame here, so the
+			// two-pointer merge over all ~5e5 pairs is ~2e11 steps (hours).
+			// Pack the lists into bitsets and popcount the ANDs instead
+			// (parallel over id1).
+			auto popcount64 = [](uint64_t x) -> size_t {
+#if defined(_MSC_VER)
+				return static_cast<size_t>(__popcnt64(x));
+#else
+				return static_cast<size_t>(__builtin_popcountll(x));
+#endif
+			};
+			int max_face = -1;
+			for (size_t f = 0; f < frame_count; ++f)
+				for (int id : visible_faces[f])
+					if (id > max_face) max_face = id;
+			const size_t word_count = max_face >= 0 ? (static_cast<size_t>(max_face) + 64) / 64 : 0;
+			std::vector<size_t> face_counts(frame_count, 0);
+			std::vector<std::vector<uint64_t>> masks(frame_count);
+			for (size_t f = 0; f < frame_count; ++f)
 			{
-				const std::vector<int>& faces2 = visible_faces[id2];
-				if (faces2.empty())
+				face_counts[f] = visible_faces[f].size();
+				if (face_counts[f] > 0)
+					++frames_with_faces;
+				if (visible_faces[f].empty() || word_count == 0)
 					continue;
-				if (visibleFaceOverlapRatio(faces1, faces2) >
-					static_cast<double>(opt_.pairOverlapRatio) &&
-					markPair(id1, id2))
-				{
-					++visible_pair_count;
-				}
+				masks[f].assign(word_count, 0);
+				for (int id : visible_faces[f])
+					if (id >= 0)
+						masks[f][static_cast<size_t>(id) >> 6] |= (uint64_t(1) << (id & 63));
+				std::vector<int>().swap(visible_faces[f]);
 			}
+			std::atomic<size_t> pair_counter{ 0 };
+			const unsigned int thread_count = std::max(1u, std::thread::hardware_concurrency());
+			COMMON_LYJ::ThreadPool pool(static_cast<int>(thread_count));
+			pool.processWithId([&](uint64_t begin, uint64_t end, uint32_t) {
+				size_t local = 0;
+				for (uint64_t ii = begin; ii < end; ++ii)
+				{
+					const size_t id1 = static_cast<size_t>(ii);
+					if (face_counts[id1] == 0)
+						continue;
+					const uint64_t* m1 = masks[id1].data();
+					for (size_t id2 = id1 + 1; id2 < frame_count; ++id2)
+					{
+						if (face_counts[id2] == 0)
+							continue;
+						const uint64_t* m2 = masks[id2].data();
+						size_t overlap = 0;
+						for (size_t w = 0; w < word_count; ++w)
+							overlap += popcount64(m1[w] & m2[w]);
+						if (static_cast<double>(overlap) /
+								static_cast<double>(std::min(face_counts[id1], face_counts[id2])) >
+							static_cast<double>(opt_.pairOverlapRatio))
+						{
+							if (!_pairDatas[id1][id2])
+							{
+								_pairDatas[id1][id2] = true;
+								++local;
+							}
+						}
+					}
+				}
+				pair_counter += local;
+			}, 0, frame_count);
+			visible_pair_count = pair_counter.load();
+			total_pair_count += visible_pair_count;
 		}
 
 		std::cout << "[pair-gen] visible-face frames=" << frame_count
-			<< ", frames-with-faces=" << std::count_if(visible_faces.begin(), visible_faces.end(),
-				[](const std::vector<int>& faces) { return !faces.empty(); })
+			<< ", frames-with-faces=" << frames_with_faces
 			<< ", seq-pairs=" << sequence_pair_count
 			<< ", visible-pairs=" << visible_pair_count
 			<< ", total-pairs=" << total_pair_count
