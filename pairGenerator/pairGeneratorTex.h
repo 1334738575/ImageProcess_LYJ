@@ -38,6 +38,10 @@ namespace SLAM_LYJ_Tex
 			//visible face based pairing
 			float keyframeNewFaceRatio = 0.2f;
 			float pairOverlapRatio = 0.5f;
+			// Maximum number of match pairs one image may have (0 = unlimited).
+			// Visible-face candidates above the overlap threshold are added in
+			// descending overlap order while both endpoints stay under the cap.
+			int maxPairsPerFrame = 0;
 			float meshSimplifyRatio = 0.5f;
 			bool useVisibleFacePairing = false;
 		};

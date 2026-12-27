@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <unordered_set>
 #include <thread>
@@ -304,11 +305,16 @@ namespace SLAM_LYJ_Tex
 						masks[f][static_cast<size_t>(id) >> 6] |= (uint64_t(1) << (id & 63));
 				std::vector<int>().swap(visible_faces[f]);
 			}
+			const int max_per_frame = opt_.maxPairsPerFrame;
+			struct VisiblePairCandidate { double ratio; uint32_t a; uint32_t b; };
+			std::mutex candidate_mutex;
+			std::vector<VisiblePairCandidate> candidates;
 			std::atomic<size_t> pair_counter{ 0 };
 			const unsigned int thread_count = std::max(1u, std::thread::hardware_concurrency());
 			COMMON_LYJ::ThreadPool pool(static_cast<int>(thread_count));
 			pool.processWithId([&](uint64_t begin, uint64_t end, uint32_t) {
 				size_t local = 0;
+				std::vector<VisiblePairCandidate> local_candidates;
 				for (uint64_t ii = begin; ii < end; ++ii)
 				{
 					const size_t id1 = static_cast<size_t>(ii);
@@ -323,11 +329,16 @@ namespace SLAM_LYJ_Tex
 						size_t overlap = 0;
 						for (size_t w = 0; w < word_count; ++w)
 							overlap += popcount64(m1[w] & m2[w]);
-						if (static_cast<double>(overlap) /
-								static_cast<double>(std::min(face_counts[id1], face_counts[id2])) >
-							static_cast<double>(opt_.pairOverlapRatio))
+						const double overlap_ratio = static_cast<double>(overlap) /
+							static_cast<double>(std::min(face_counts[id1], face_counts[id2]));
+						if (overlap_ratio > static_cast<double>(opt_.pairOverlapRatio))
 						{
-							if (!_pairDatas[id1][id2])
+							if (max_per_frame > 0)
+							{
+								local_candidates.push_back({ overlap_ratio,
+									static_cast<uint32_t>(id1), static_cast<uint32_t>(id2) });
+							}
+							else if (!_pairDatas[id1][id2])
 							{
 								_pairDatas[id1][id2] = true;
 								++local;
@@ -335,10 +346,57 @@ namespace SLAM_LYJ_Tex
 						}
 					}
 				}
+				if (!local_candidates.empty())
+				{
+					std::lock_guard<std::mutex> lock(candidate_mutex);
+					candidates.insert(candidates.end(), local_candidates.begin(), local_candidates.end());
+				}
 				pair_counter += local;
 			}, 0, frame_count);
 			visible_pair_count = pair_counter.load();
+			if (max_per_frame > 0 && !candidates.empty())
+			{
+				// Per-image cap: add visible-face candidates greedily by overlap
+				// ratio (high overlap first) while both frames stay <= max pairs.
+				// Sequence pairs were already marked into _pairDatas above.
+				std::sort(candidates.begin(), candidates.end(),
+					[](const VisiblePairCandidate& x, const VisiblePairCandidate& y) { return x.ratio > y.ratio; });
+				std::vector<int> degree(frame_count, 0);
+				for (size_t a = 0; a < frame_count; ++a)
+					for (size_t b = a + 1; b < frame_count; ++b)
+						if (_pairDatas[a][b])
+						{
+							++degree[a];
+							++degree[b];
+						}
+				for (const VisiblePairCandidate& c : candidates)
+				{
+					if (degree[c.a] >= max_per_frame || degree[c.b] >= max_per_frame)
+						continue;
+					if (_pairDatas[c.a][c.b])
+						continue;
+					_pairDatas[c.a][c.b] = true;
+					++degree[c.a];
+					++degree[c.b];
+					++visible_pair_count;
+				}
+			}
 			total_pair_count += visible_pair_count;
+			if (max_per_frame > 0)
+			{
+				size_t max_degree = 0, min_degree = frame_count;
+				std::vector<int> degree(frame_count, 0);
+				for (size_t a = 0; a < frame_count; ++a)
+					for (size_t b = a + 1; b < frame_count; ++b)
+						if (_pairDatas[a][b]) { ++degree[a]; ++degree[b]; }
+				for (size_t a = 0; a < frame_count; ++a)
+				{
+					max_degree = std::max(max_degree, static_cast<size_t>(degree[a]));
+					min_degree = std::min(min_degree, static_cast<size_t>(degree[a]));
+				}
+				std::cout << "[pair-gen] per-frame pair cap=" << max_per_frame
+				          << ", pairs per frame min=" << min_degree << " max=" << max_degree << "\n";
+			}
 		}
 
 		std::cout << "[pair-gen] visible-face frames=" << frame_count
