@@ -556,11 +556,15 @@ namespace SLAM_LYJ_Tex
         COMMON_LYJ::Projector* pro,
         std::vector<FrameDataTex*>& _frameDatas,
         int _threadNum,
-        bool collect_visible_face_ids)
+        bool collect_visible_face_ids,
+        std::vector<std::vector<uint32_t>>* faceCandidates,
+        int faceCandidateRadius)
     {
         if (pro == nullptr || _frameDatas.empty())
             return;
         int imgSize = _frameDatas.size();
+        if (faceCandidates != nullptr)
+            faceCandidates->assign(_frameDatas.size(), std::vector<uint32_t>());
         std::atomic<int> valid_frame_count{0};
         std::atomic<size_t> valid_feature_count{0};
         auto funcGenerate3D = [&](uint64_t _s, uint64_t _e, uint32_t _id) {
@@ -648,6 +652,41 @@ namespace SLAM_LYJ_Tex
                     valid_feature_count.fetch_add(
                         static_cast<size_t>(valid_count), std::memory_order_relaxed);
                 }
+                if (faceCandidates != nullptr)
+                {
+                    // Collect the faces visible around every keypoint of this
+                    // view (square pixel window) -> fixed face subset for the
+                    // following texture-mesh joint iterations.
+                    const int radius = std::max(0, faceCandidateRadius);
+                    const int w = pBuffer->w;
+                    const int h = pBuffer->h;
+                    std::vector<uint32_t> ids;
+                    ids.reserve(kps.size() * 32);
+                    for (const cv::KeyPoint &kp : kps)
+                    {
+                        if (!std::isfinite(kp.pt.x) || !std::isfinite(kp.pt.y))
+                            continue;
+                        const int cx = static_cast<int>(kp.pt.x);
+                        const int cy = static_cast<int>(kp.pt.y);
+                        if (cx < 0 || cy < 0 || cx >= w || cy >= h)
+                            continue;
+                        const int x0 = std::max(0, cx - radius);
+                        const int x1 = std::min(w - 1, cx + radius);
+                        const int y0 = std::max(0, cy - radius);
+                        const int y1 = std::min(h - 1, cy + radius);
+                        for (int yy = y0; yy <= y1; ++yy)
+                            for (int xx = x0; xx <= x1; ++xx)
+                            {
+                                const uint32_t fid = pBuffer->fIds[static_cast<size_t>(yy) *
+                                    static_cast<size_t>(w) + static_cast<size_t>(xx)];
+                                if (fid != UINT32_MAX)
+                                    ids.push_back(fid);
+                            }
+                    }
+                    std::sort(ids.begin(), ids.end());
+                    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+                    (*faceCandidates)[ind] = std::move(ids);
+                }
             }
             };
         {
@@ -655,6 +694,14 @@ namespace SLAM_LYJ_Tex
             int thdNum = std::max(1, _threadNum);
             COMMON_LYJ::ThreadPool threadPool(thdNum);
             threadPool.processWithId(funcGenerate3D, 0, imgSize);
+            if (faceCandidates != nullptr)
+            {
+                size_t total = 0;
+                for (const auto &ids : *faceCandidates)
+                    total += ids.size();
+                std::cout << "[texture-mesh-depth] face candidates: " << total
+                          << " over " << _frameDatas.size() << " views, radius=" << faceCandidateRadius << "\n";
+            }
             std::cout << "generate 3D time: "
                 << std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::high_resolution_clock::now() - t_start).count() << " ms"
@@ -663,6 +710,180 @@ namespace SLAM_LYJ_Tex
                 << ", valid features: " << valid_feature_count.load(std::memory_order_relaxed)
                 << "\n";
         }
+    }
+
+
+    void ExtractorTex::collectFaceCandidates(
+        COMMON_LYJ::Projector* pro,
+        std::vector<FrameDataTex*>& _frameDatas,
+        int radius,
+        std::vector<std::vector<uint32_t>>& candidates)
+    {
+        candidates.assign(_frameDatas.size(), std::vector<uint32_t>());
+        if (pro == nullptr)
+            return;
+        radius = std::max(0, radius);
+        size_t total = 0;
+        for (size_t ind = 0; ind < _frameDatas.size(); ++ind)
+        {
+            FrameDataTex* frame = _frameDatas[ind];
+            if (frame == nullptr)
+                continue;
+            const COMMON_LYJ::ProBuffer* buf = pro->lastBuffer(static_cast<int>(ind));
+            if (buf == nullptr || buf->w <= 0 || buf->h <= 0 ||
+                buf->fIds.size() < static_cast<size_t>(buf->w) * static_cast<size_t>(buf->h))
+                continue;
+            const int w = buf->w;
+            const int h = buf->h;
+            std::vector<uint32_t> ids;
+            ids.reserve(frame->orbKeypoints.size() * 32);
+            for (const cv::KeyPoint &kp : frame->orbKeypoints)
+            {
+                if (!std::isfinite(kp.pt.x) || !std::isfinite(kp.pt.y))
+                    continue;
+                const int cx = static_cast<int>(kp.pt.x);
+                const int cy = static_cast<int>(kp.pt.y);
+                if (cx < 0 || cy < 0 || cx >= w || cy >= h)
+                    continue;
+                const int x0 = std::max(0, cx - radius);
+                const int x1 = std::min(w - 1, cx + radius);
+                const int y0 = std::max(0, cy - radius);
+                const int y1 = std::min(h - 1, cy + radius);
+                for (int y = y0; y <= y1; ++y)
+                    for (int x = x0; x <= x1; ++x)
+                    {
+                        const uint32_t fid = buf->fIds[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+                        if (fid != UINT32_MAX)
+                            ids.push_back(fid);
+                    }
+            }
+            std::sort(ids.begin(), ids.end());
+            ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+            total += ids.size();
+            candidates[ind] = std::move(ids);
+        }
+        std::cout << "[texture-mesh-depth] face candidates: " << total
+                  << " over " << _frameDatas.size() << " views, radius=" << radius << "\n";
+    }
+
+    void ExtractorTex::generate3DInfoSparse(
+        COMMON_LYJ::Projector* pro,
+        std::vector<FrameDataTex*>& _frameDatas,
+        int _threadNum,
+        const std::vector<std::vector<uint32_t>>& faceCandidates)
+    {
+        if (pro == nullptr || _frameDatas.empty())
+            return;
+        int imgSize = static_cast<int>(_frameDatas.size());
+        std::atomic<int> valid_frame_count{ 0 };
+        std::atomic<size_t> valid_feature_count{ 0 };
+        auto funcGenerate3D = [&](uint64_t _s, uint64_t _e, uint32_t _id) {
+            for (int ind = static_cast<int>(_s); ind < static_cast<int>(_e); ++ind)
+            {
+                FrameDataTex* frame = _frameDatas[ind];
+                if (frame == nullptr)
+                    continue;
+                const COMMON_LYJ::Pose3D frame_tcw = frame->getTcw();
+                auto& kps = frame->orbKeypoints;
+                frame->keypointDepths.assign(kps.size(), 0.0f);
+                frame->fIds.assign(kps.size(), -1);
+                frame->visibleFaceIds.clear();
+                frame->visibleFaceIds.shrink_to_fit();
+
+                const int w = frame->cam ? frame->cam->wide() : 0;
+                const int h = frame->cam ? frame->cam->height() : 0;
+                std::vector<int> pixel_indices(kps.size(), -1);
+                for (size_t k = 0; k < kps.size(); ++k)
+                {
+                    const cv::Point2f &pt = kps[k].pt;
+                    if (!std::isfinite(pt.x) || !std::isfinite(pt.y))
+                        continue;
+                    const int col = static_cast<int>(pt.x);
+                    const int row = static_cast<int>(pt.y);
+                    if (col < 0 || row < 0 || col >= w || row >= h)
+                        continue;
+                    pixel_indices[k] = row * w + col;
+                }
+                const std::vector<uint32_t>* face_ids =
+                    (ind < static_cast<int>(faceCandidates.size()) &&
+                     !faceCandidates[static_cast<size_t>(ind)].empty())
+                        ? &faceCandidates[static_cast<size_t>(ind)]
+                        : nullptr;
+                std::vector<float> depths;
+                std::vector<unsigned int> fids;
+                pro->projectSparse(frame_tcw, _id, face_ids, pixel_indices, depths, fids);
+
+                Eigen::Vector3f minP(
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max());
+                Eigen::Vector3f maxP(
+                    -std::numeric_limits<float>::max(),
+                    -std::numeric_limits<float>::max(),
+                    -std::numeric_limits<float>::max());
+                int valid_count = 0;
+                const Eigen::Matrix3d& Rcw = frame_tcw.getR();
+                const Eigen::Vector3d& tcw = frame_tcw.gett();
+                for (size_t k = 0; k < kps.size(); ++k)
+                {
+                    if (k >= depths.size() || k >= fids.size())
+                        continue;
+                    const float depth = depths[k];
+                    const unsigned int fid = fids[k];
+                    if (!std::isfinite(depth) || depth <= 1e-6f || depth == FLT_MAX ||
+                        fid == UINT_MAX || fid > static_cast<unsigned int>(std::numeric_limits<int>::max()))
+                        continue;
+                    const cv::Point2f &pt = kps[k].pt;
+                    Eigen::Vector3f point_camera;
+                    frame->cam->image2World(pt.x, pt.y, depth, point_camera);
+                    if (!point_camera.allFinite() || point_camera.z() <= 1e-6f)
+                        continue;
+                    frame->keypointDepths[k] = depth;
+                    frame->fIds[k] = static_cast<int>(fid);
+
+                    const Eigen::Vector3d pw_d =
+                        Rcw.transpose() * (point_camera.cast<double>() - tcw);
+                    if (!pw_d.allFinite())
+                        continue;
+                    const Eigen::Vector3f pw = pw_d.cast<float>();
+                    minP = minP.cwiseMin(pw);
+                    maxP = maxP.cwiseMax(pw);
+                    ++valid_count;
+                }
+
+                frame->worldBoundingBox = WorldBoundingBox();
+                if (valid_count >= 2)
+                {
+                    const Eigen::Vector3f extent = maxP - minP;
+                    const double volume = static_cast<double>(extent(0)) * extent(1) * extent(2);
+                    if (extent(0) > 1e-6f && extent(1) > 1e-6f && extent(2) > 1e-6f &&
+                        volume > 0.0 && std::isfinite(volume))
+                    {
+                        frame->worldBoundingBox.minP = minP;
+                        frame->worldBoundingBox.maxP = maxP;
+                        frame->worldBoundingBox.volume = volume;
+                        frame->worldBoundingBox.valid = true;
+                    }
+                }
+                if (valid_count > 0)
+                {
+                    valid_frame_count.fetch_add(1, std::memory_order_relaxed);
+                    valid_feature_count.fetch_add(
+                        static_cast<size_t>(valid_count), std::memory_order_relaxed);
+                }
+            }
+            };
+        auto t_start = std::chrono::high_resolution_clock::now();
+        int thdNum = std::max(1, _threadNum);
+        COMMON_LYJ::ThreadPool threadPool(thdNum);
+        threadPool.processWithId(funcGenerate3D, 0, imgSize);
+        std::cout << "generate 3D sparse time: "
+            << std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::high_resolution_clock::now() - t_start).count() << " ms"
+            << ", valid frames: " << valid_frame_count.load(std::memory_order_relaxed)
+            << "/" << imgSize
+            << ", valid features: " << valid_feature_count.load(std::memory_order_relaxed)
+            << "\n";
     }
 
 }

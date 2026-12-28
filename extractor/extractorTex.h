@@ -112,7 +112,25 @@ namespace SLAM_LYJ_Tex
 			COMMON_LYJ::Projector* pro,
 			std::vector<FrameDataTex*>& _frameDatas,
 			int _threadNum,
-			bool collect_visible_face_ids = false);
+			bool collect_visible_face_ids = false,
+			std::vector<std::vector<uint32_t>>* faceCandidates = nullptr,
+			int faceCandidateRadius = 0);
+		// Sparse depth refresh for the texture-mesh joint optimizer: only the
+		// fixed per-view face subset (from the first full projection) is
+		// rasterized and only the keypoint pixels are read back.
+		static void generate3DInfoSparse(
+			COMMON_LYJ::Projector* pro,
+			std::vector<FrameDataTex*>& _frameDatas,
+			int _threadNum,
+			const std::vector<std::vector<uint32_t>>& faceCandidates);
+		// After a full projection: collect the face ids around every keypoint
+		// (square window of the given pixel radius) -> one fixed candidate list
+		// per view for the following iterations.
+		static void collectFaceCandidates(
+			COMMON_LYJ::Projector* pro,
+			std::vector<FrameDataTex*>& _frameDatas,
+			int radius,
+			std::vector<std::vector<uint32_t>>& candidates);
 
 	protected:
 		void extractOrb(FrameDataTex* frame);
