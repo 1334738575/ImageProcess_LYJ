@@ -188,6 +188,10 @@ namespace SLAM_LYJ_Tex
 		std::vector<int> visibleFaceIds;
 		std::vector<float> keypointDepths;
 		std::vector<int> fIds;
+		// Texture-mesh joint optimisation keyframe bookkeeping (in memory).
+		bool isKeyframe = false;
+		std::vector<int> refKeyframeIds;   // reference keyframe view indices (<= 3) for PnP
+		std::vector<Eigen::Vector3f> keypointNormals; // world-space face normal
 
 		void write_binary(std::ofstream& os) const override
 		{
