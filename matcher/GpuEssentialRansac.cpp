@@ -240,7 +240,8 @@ namespace SLAM_LYJ_Tex
         const CameraRelativeData& data,
         double max_error,
         const poseliblyj::BundleOptions& bundle,
-        std::uint64_t seed)
+        std::uint64_t seed,
+        bool refine_pose)
     {
         GpuEssentialRansacResult result;
         const std::size_t pointCount = data.rays1.size();
@@ -408,8 +409,11 @@ namespace SLAM_LYJ_Tex
             return result;
         const auto gpu_ransac_pose_t1 = std::chrono::steady_clock::now();
 
-        const poseliblyj::RansacStats refinedStats =
-            poseliblyj::refine_relpose_camera(data, max_error, bundle, &bestPose, &bestMask);
+        // Texture-mesh alignment only needs the inlier mask: skip the CPU
+        // Jacobian (bundle) refinement, keep the RANSAC pose/mask as is.
+        const poseliblyj::RansacStats refinedStats = refine_pose
+            ? poseliblyj::refine_relpose_camera(data, max_error, bundle, &bestPose, &bestMask)
+            : bestPoseStats;
         const auto gpu_ransac_refine_end = std::chrono::steady_clock::now();
         if (gpuRansacTrace)
             std::cerr << "[GPU-RANSAC] refined inliers=" << bestMask.size()

@@ -25,6 +25,7 @@ namespace SLAM_LYJ_Tex
         const poseliblyj::CameraRelativeData& data,
         double max_error,
         const poseliblyj::BundleOptions& bundle,
-        std::uint64_t seed = 0);
+        std::uint64_t seed = 0,
+        bool refine_pose = true);
 }
 #endif

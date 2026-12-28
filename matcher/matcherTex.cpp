@@ -303,7 +303,8 @@ namespace SLAM_LYJ_Tex
         cv::Mat& essential_mask,
         int& essential_inlier_count,
         bool allow_gpu = true,
-        bool* used_gpu = nullptr) {
+        bool* used_gpu = nullptr,
+        bool refine_pose = true) {
         if (used_gpu) *used_gpu = false;
         if (pts1.size() < 5 || pts1.size() != pts2.size()) {
             return false;
@@ -352,7 +353,7 @@ namespace SLAM_LYJ_Tex
                 if (gpu_ransac_enabled && allow_gpu)
                 {
                     GpuEssentialRansacResult gpu_result = gpuEssentialRansac(
-                        camera_data, error_threshold, options.bundle);
+                        camera_data, error_threshold, options.bundle, 0, refine_pose);
                     if (gpu_result.valid)
                     {
                         const std::size_t gpu_inliers = static_cast<std::size_t>(
@@ -1312,7 +1313,8 @@ namespace SLAM_LYJ_Tex
         const bool essential_ok = estimateEssentialPosePoselibLyj(
             pose_pts1, pose_pts2, *cam1, *cam2, pose_error_threshold, kMinModelInliers,
             spherical_rays,
-            essential_camera_pose, essential_mask, essential_inlier_count, true, &essential_used_gpu);
+            essential_camera_pose, essential_mask, essential_inlier_count, true, &essential_used_gpu,
+            !thresholds.skip_pose_refinement);
         const auto filter_t_ransac = std::chrono::steady_clock::now();
 
         // Non-pinhole geometry is evaluated with the essential matrix on
@@ -1325,10 +1327,12 @@ namespace SLAM_LYJ_Tex
             return 0;
         }
         std::vector<char> essential_full_mask = expandMask(essential_mask);
-        InitialPairTriangulationStats essential_tri_stats = evaluateInitialPairTriangulation(
+        InitialPairTriangulationStats essential_tri_stats;
+        if (!thresholds.skip_triangulation_check)
+        {
+        essential_tri_stats = evaluateInitialPairTriangulation(
             *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
             essential_full_mask, thresholds.reprojection_error_px, 0.9995);
-        const auto filter_t_tri = std::chrono::steady_clock::now();
         if (essential_used_gpu && essential_tri_stats.valid_points < kMinTriangulatedPoints)
         {
             // The GPU's E-only RANSAC can occasionally accept a model that
@@ -1359,6 +1363,8 @@ namespace SLAM_LYJ_Tex
             inliers = 0;
             return 0;
         }
+        }
+        const auto filter_t_tri = std::chrono::steady_clock::now();
         inlier_mask = essential_full_mask;
         inliers = essential_inlier_count;
         candidate.view_a = i;
@@ -1432,11 +1438,12 @@ namespace SLAM_LYJ_Tex
         std::vector<char> essential_full_mask;
         if (essential_ok) {
             essential_full_mask = expandMask(essential_mask);
-            essential_tri_stats = evaluateInitialPairTriangulation(
-                *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
-                essential_full_mask, thresholds.reprojection_error_px, 0.9995);
+            if (!thresholds.skip_triangulation_check)
+                essential_tri_stats = evaluateInitialPairTriangulation(
+                    *cam1, *cam2, essential_camera_pose, kps1, kps2, matches,
+                    essential_full_mask, thresholds.reprojection_error_px, 0.9995);
         }
-        if (essential_ok && essential_used_gpu &&
+        if (!thresholds.skip_triangulation_check && essential_ok && essential_used_gpu &&
             essential_tri_stats.valid_points < kMinTriangulatedPoints)
         {
             CameraPose fallback_pose;
@@ -1489,7 +1496,8 @@ namespace SLAM_LYJ_Tex
             return 0;
         }
         const bool essential_reliable = essential_ok &&
-            essential_tri_stats.valid_points >= kMinTriangulatedPoints;
+            (thresholds.skip_triangulation_check ||
+             essential_tri_stats.valid_points >= kMinTriangulatedPoints);
         const bool choose_homography = homography_ok && homography_pose_ok &&
             (!essential_reliable || homography_inlier_count >= static_cast<int>(
                 std::ceil(1.15 * std::max(1, essential_inlier_count))));

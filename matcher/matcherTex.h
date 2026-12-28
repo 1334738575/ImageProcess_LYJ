@@ -40,6 +40,12 @@ namespace SLAM_LYJ_Tex
 		// Looser thresholds for the texture-mesh joint alignment mode: the
 		// initial poses are only approximate, so keep the geometric verification
 		// (filters obviously wrong matches) but accept noisier inliers.
+		// The texture-mesh optimizer only consumes the inlier mask (never the
+		// relative pose / triangulated points), so in relaxed mode skip the
+		// expensive CPU Jacobian (bundle) refinement and the triangulation
+		// cheirality check: pure GPU RANSAC inlier mask is enough.
+		bool skip_pose_refinement = false;
+		bool skip_triangulation_check = false;
 		static MatchFilterThresholds relaxed()
 		{
 			MatchFilterThresholds t;
@@ -47,6 +53,8 @@ namespace SLAM_LYJ_Tex
 			t.reprojection_error_px = 2.0;
 			t.min_model_inliers = 20;
 			t.min_triangulated_points = 8;
+			t.skip_pose_refinement = true;
+			t.skip_triangulation_check = true;
 			return t;
 		}
 	};
